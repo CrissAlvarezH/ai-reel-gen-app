@@ -7,7 +7,6 @@ import path from 'node:path';
 import os from 'node:os';
 import express, {type NextFunction, type Request, type Response} from 'express';
 import {WebSocketServer} from 'ws';
-import chokidar from 'chokidar';
 import {createServer as createVite} from 'vite';
 import {ROOT, VIDEOS, listSlugs, summary, detail, carouselDetail, writeFile, validSlug, title, httpError, setStyle} from './reels.ts';
 import * as carousel from './carousel.ts';
@@ -17,7 +16,7 @@ import * as skills from './skills.ts';
 import * as config from './config.ts';
 import * as voice from './voice.ts';
 import {create, createCarousel, installing} from './create.ts';
-import {AGENTS, agentUsage, currentAgent, setAgent} from './agent.ts';
+import {AGENTS, agentUsage, currentAgent, openFiles, setAgent} from './agent.ts';
 import * as beats from './beats.ts';
 import {carouselStyle, listStyles, isStyleFile} from './styles.ts';
 import {listFormats, isFormatFile} from './formats.ts';
@@ -40,6 +39,7 @@ import * as factAudit from './fact-audit.ts';
 import * as db from './db.ts';
 import * as uploads from './uploads.ts';
 import * as publish from './publish.ts';
+import {coalescer, watchTree, type TreeWatcher, type TreeWatchOptions} from './tree-watch.ts';
 import type {Agent, IdeasBoard, ServerEvent} from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 4000);
@@ -767,84 +767,65 @@ inspiration.setBroadcast(send);
 research.setBroadcast(send);
 account.setBroadcast(send);
 factAudit.setNotify(() => send({type: 'audit'}));
-const pending = new Map<string, NodeJS.Timeout>();
-const announce = (slug: string) => {
-  clearTimeout(pending.get(slug));
-  pending.set(
-    slug,
-    setTimeout(() => {
-      pending.delete(slug);
-      send({type: 'changed', slug});
-    }, 400),
-  );
-};
-let watcher: ReturnType<typeof chokidar.watch> | null = null;
+// One call per video after a burst of writes (and at least every 2 s while a render keeps writing).
+const announcer = coalescer(400, 2000);
+const announce = (slug: string) => announcer.run(slug, () => send({type: 'changed', slug}));
+// The folders' watchers. The OS watches each tree (tree-watch.ts): never a descriptor per file, which with thousands
+// of renders and captures left the studio unable to start any process (spawn EBADF).
+const watches: Partial<Record<'videos' | 'styles' | 'formats' | 'config', TreeWatcher>> = {};
+function rewatch(name: keyof typeof watches, dir: string | null | undefined, opts: Omit<TreeWatchOptions, 'label'>) {
+  watches[name]?.close();
+  delete watches[name];
+  if (dir) watches[name] = watchTree(dir, {label: name, ...opts});
+}
+// What's being watched, and how many files the studio has open (macOS can't start a process past ~10,240).
+app.get(
+  '/api/watchers',
+  handle(() => ({
+    openFiles: openFiles(),
+    watchers: Object.fromEntries(Object.entries(watches).map(([k, w]) => [k, {dir: w.dir, mode: w.mode, state: w.state, watches: w.watches}])),
+    // The live preview's (Vite): the open project's videos' src, and how many folders outside the app it watches.
+    preview: {src: served?.src ?? null, folders: Object.keys(vite.watcher.getWatched()).filter((d) => !d.startsWith(STUDIO)).length, allow: vite.config.server.fs.allow},
+  })),
+);
+
+// Live updates: which video changed on disk (the agent, a tool or an editor writing). Its asset sources and render
+// logs aren't anything a page shows; node_modules, caches and editors' temporary files are left out by tree-watch.
+const VIDEO_NOISE = /(^|\/)assets\/src(\/|$)|\.log$/i;
 function watchVideos() {
-  watcher?.close();
-  watcher = null;
-  if (!VIDEOS) return;
   const dir = VIDEOS;
-  watcher = chokidar
-    .watch(dir, {
-      ignoreInitial: true,
-      ignored: (p) => /(^|[\\/])(node_modules|\.git|__pycache__)([\\/]|$)/.test(p) || /[\\/]assets[\\/]src[\\/]/.test(p),
-      awaitWriteFinish: {stabilityThreshold: 300},
-    })
-    .on('all', (_ev, p) => {
-      const slug = path.relative(dir, p).split(path.sep)[0];
-      if (slug) announce(slug);
-    });
+  announcer.clear(); // the old project's videos: their pages are gone
+  rewatch('videos', dir, {
+    ignore: (rel) => VIDEO_NOISE.test(rel),
+    onChange: (rel) => announce(rel.split('/')[0]),
+    // Changes may have gone unheard (it restarted, or the folder just appeared): every video looks again.
+    onRescan: () => {
+      for (const slug of listSlugs()) announce(slug);
+    },
+  });
 }
 watchVideos();
 
 // Styles change on disk when the agent writes one (Nuevo estilo): the Estilos page reloads them.
-let styleWatcher: ReturnType<typeof chokidar.watch> | null = null;
-let stylesPending: NodeJS.Timeout | undefined;
-function watchStyles() {
-  styleWatcher?.close();
-  styleWatcher = null;
-  if (!workspace.STYLES) return;
-  styleWatcher = chokidar
-    .watch(workspace.STYLES, {ignoreInitial: true, depth: 3, ignored: (p) => /(^|[\\/])(node_modules|\.git)([\\/]|$)/.test(p), awaitWriteFinish: {stabilityThreshold: 300}})
-    .on('all', () => {
-      clearTimeout(stylesPending);
-      stylesPending = setTimeout(() => send({type: 'styles'}), 400);
-    });
-}
+const otherAnnounce = coalescer(400, 2000);
+const tellOnce = (type: 'styles' | 'formats' | 'audience') => () => otherAnnounce.run(type, () => send({type}));
+const watchStyles = () => (otherAnnounce.cancel('styles'), rewatch('styles', workspace.STYLES, {depth: 3, onChange: tellOnce('styles'), onRescan: tellOnce('styles')}));
 watchStyles();
 
 // The same for formats/ (the Formatos page).
-let formatWatcher: ReturnType<typeof chokidar.watch> | null = null;
-let formatsPending: NodeJS.Timeout | undefined;
-function watchFormats() {
-  formatWatcher?.close();
-  formatWatcher = null;
-  if (!workspace.FORMATS) return;
-  formatWatcher = chokidar
-    .watch(workspace.FORMATS, {ignoreInitial: true, depth: 3, ignored: (p) => /(^|[\\/])(node_modules|\.git)([\\/]|$)/.test(p), awaitWriteFinish: {stabilityThreshold: 300}})
-    .on('all', () => {
-      clearTimeout(formatsPending);
-      formatsPending = setTimeout(() => send({type: 'formats'}), 400);
-    });
-}
+const watchFormats = () => (otherAnnounce.cancel('formats'), rewatch('formats', workspace.FORMATS, {depth: 3, onChange: tellOnce('formats'), onRescan: tellOnce('formats')}));
 watchFormats();
 
 // The project's Perfil de audiencia (config/audience.json, and profile.json for who it's for) changes on disk when an
 // agent edits it: its page reloads it.
-let configWatcher: ReturnType<typeof chokidar.watch> | null = null;
-let configPending: NodeJS.Timeout | undefined;
-function watchConfig() {
-  configWatcher?.close();
-  configWatcher = null;
-  if (!workspace.CONFIG) return;
-  configWatcher = chokidar
-    .watch(workspace.CONFIG, {ignoreInitial: true, depth: 0, awaitWriteFinish: {stabilityThreshold: 300}})
-    .on('all', (_ev, p) => {
-      if (!/^(audience|profile)\.json$/.test(path.basename(p))) return;
-      clearTimeout(configPending);
-      configPending = setTimeout(() => send({type: 'audience'}), 400);
-    });
-}
+const watchConfig = () => (
+  otherAnnounce.cancel('audience'),
+  rewatch('config', workspace.CONFIG, {
+    depth: 0,
+    onChange: (rel) => /^(audience|profile)\.json$/.test(rel) && tellOnce('audience')(),
+    onRescan: tellOnce('audience'),
+  })
+);
 watchConfig();
 
 const STUDIO = path.resolve(import.meta.dirname, '..');
@@ -859,11 +840,24 @@ const vite = await createVite({
 });
 // Reels' source lives outside the Vite root: let Vite serve it (/@fs/) and watch it so edits hot-reload
 // the live preview. Again when the workspace changes.
+// The previous one's are let go: watches of every project ever opened would pile up.
+let served: {root: string; pushed: boolean; src: string} | null = null;
 function serveWorkspace() {
-  if (!ROOT) return;
   const allow = vite.config.server.fs.allow;
-  if (!allow.includes(ROOT)) allow.push(ROOT);
-  vite.watcher.add(path.join(VIDEOS, '*/src').replace(/\\/g, '/'));
+  // Another project in the same workspace keeps the workspace's permission, still ours to take back later.
+  const kept = !!served?.pushed && served.root === ROOT;
+  if (served) {
+    const i = allow.indexOf(served.root);
+    if (served.pushed && served.root !== ROOT && i >= 0) allow.splice(i, 1);
+    vite.watcher.unwatch(served.src);
+    served = null;
+  }
+  if (!ROOT) return;
+  const pushed = !allow.includes(ROOT);
+  if (pushed) allow.push(ROOT);
+  const src = path.join(VIDEOS, '*/src').replace(/\\/g, '/');
+  vite.watcher.add(src);
+  served = {root: ROOT, pushed: pushed || kept, src};
 }
 serveWorkspace();
 // An /api route that doesn't exist is a mistake (a typo, the wrong method, a route from an older version): it answers

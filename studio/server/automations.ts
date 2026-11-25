@@ -19,13 +19,13 @@ import {ALL_EXTERNAL, MAX_ACCOUNT_REELS} from '../shared/types.ts';
 import type {Automation, AutomationInput, AutomationRun, AutomationRunState, AutomationRunStep, AutomationStep, AutomationsView} from '../shared/types.ts';
 import * as account from './account.ts';
 import * as memory from './automation-memory.ts';
-import {AGENTS, agentCli} from './agent.ts';
+import {AGENTS, AgentStartError, agentCli} from './agent.ts';
 import * as chat from './chat.ts';
 import * as insp from './inspiration.ts';
 import * as sources from './sources.ts';
 import {IS_MAC, PY, readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
-import {PROJECT, VIDEOS, listProjects, projectDir, rel, resource, withProject} from './workspace.ts';
+import {PROJECT, ROOT, VIDEOS, listProjects, onChange as onWorkspaceChange, projectDir, rel, resource, withProject} from './workspace.ts';
 import {runsElsewhere} from './cloud.ts';
 
 type Store = {automations: Automation[]; runs: AutomationRun[]};
@@ -46,8 +46,25 @@ function read(file: string): Store {
 
 // The runs going on. file: pinned when it started, since the workspace may change before its last event arrives.
 // chat: the conversation of the step going on, if it has one. work: stops a step that processes reels. stopped: asked to stop.
-type Active = {automation: string; project: string; file: string; chat: string | null; work?: AbortController; awake: ChildProcess | null; stopped?: boolean};
+// retry: waiting to start an agent step again (its process couldn't start); starts: how many times it was tried.
+// root: the workspace it started in (another one may have the same project id: a retry never goes on there).
+type Active = {automation: string; project: string; root: string; file: string; chat: string | null; work?: AbortController; awake: ChildProcess | null; stopped?: boolean; retry?: NodeJS.Timeout; starts?: number};
 const active = new Map<string, Active>();
+// When an agent step's process couldn't start (the system had no descriptors or processes to give it): it's tried
+// again after each wait, and fails after the last. Nothing ran, so nothing is done twice.
+export const timing = {startRetries: [60_000, 5 * 60_000]};
+// A run waiting to try its agent again stops there: nothing of it is running, so it's the run that ends.
+function dropRetry(id: string, a: Active, why: string) {
+  clearTimeout(a.retry);
+  a.retry = undefined;
+  patchRun(a.file, id, (r) => r.steps.forEach((st) => st.state === 'running' && Object.assign(st, {state: 'stopped', summary: why})));
+  finish(id, 'stopped');
+  notify();
+}
+// Another workspace: its waits are dropped (an agent running is stopped by chat.stopAll, and ends its run the same way).
+onWorkspaceChange(() => {
+  for (const [id, a] of active) if (a.retry) dropRetry(id, a, 'Se abrió otra carpeta de trabajo.');
+});
 
 let notify = () => {};
 
@@ -174,7 +191,8 @@ export function stop(run: string) {
   if (!a) throw httpError(409, 'ya no está en marcha');
   a.stopped = true;
   a.work?.abort();
-  if (a.chat) chat.stop(chat.GENERAL, a.chat);
+  if (a.retry) dropRetry(run, a, 'Detenida mientras esperaba para intentarlo otra vez.');
+  else if (a.chat) chat.stop(chat.GENERAL, a.chat);
   else patchRun(a.file, run, (r) => void (r.stopping = true));
   return view();
 }
@@ -313,6 +331,9 @@ function finish(id: string, state: AutomationRunState, error?: string) {
     if (error) r.error = error;
   });
   // Its summary in the automation's memory, for the next runs. A run of one deleted meanwhile has nowhere to go.
+  // Nor one whose workspace closed: the memory is found by project id in the open workspace, which may have a project
+  // of the same id that isn't this one. The run stays in its own history (a.file).
+  if (ROOT !== a.root) return console.error(`[automatización] ${id}: terminó con otra carpeta de trabajo abierta; su resumen no va a la memoria`);
   try {
     const s = read(a.file);
     const r = s.runs.find((x) => x.id === id);
@@ -369,6 +390,7 @@ function runStep(id: string, name: string, steps: AutomationStep[], i: number, p
   const end = (ok: boolean, stopped: boolean, text: string) => {
     a.chat = null;
     a.work = undefined;
+    a.starts = 0; // the next step has its own retries
     mark({state: ok ? 'done' : stopped ? 'stopped' : 'error', summary: text.slice(0, 600)});
     if (ok && a.stopped) return finish(id, 'stopped');
     if (ok && i + 1 < steps.length) return runStep(id, name, steps, i + 1, text);
@@ -408,6 +430,23 @@ function runStep(id: string, name: string, steps: AutomationStep[], i: number, p
       });
     });
   } catch (e) {
+    const tries = a.starts ?? 0;
+    const wait = timing.startRetries[tries];
+    if (e instanceof AgentStartError && e.retryable && wait !== undefined && !a.stopped) {
+      a.starts = tries + 1;
+      a.chat = null;
+      const msg = `${(e as Error).message}. Lo intento otra vez en ${Math.round(wait / 60_000) || 1} min (${tries + 1} de ${timing.startRetries.length}).`;
+      console.error(`[automatización] ${name}, paso ${i + 1}: ${msg}`);
+      mark({state: 'running', summary: msg.slice(0, 600)});
+      a.retry = setTimeout(() => {
+        if (active.get(id) !== a || a.stopped) return;
+        // Its workspace is no longer the open one (and the listener missed it): never in another with the same project.
+        if (ROOT !== a.root) return dropRetry(id, a, 'Se abrió otra carpeta de trabajo.');
+        a.retry = undefined;
+        runStep(id, name, steps, i, previous);
+      }, wait);
+      return;
+    }
     end(false, false, (e as Error).message);
   }
 }
@@ -420,7 +459,7 @@ function start(project: string, a: Automation, trigger: AutomationRun['trigger']
   writeJson(file, s);
   // Nobody is there to wake the Mac, and a flow can take hours. With -w it ends with this server if that goes first.
   const awake = IS_MAC ? spawn('caffeinate', ['-i', '-w', String(process.pid)], {stdio: 'ignore'}).on('error', () => {}) : null;
-  active.set(id, {automation: a.id, project, file, chat: null, awake});
+  active.set(id, {automation: a.id, project, root: ROOT, file, chat: null, awake});
   notify();
   runStep(id, a.name, a.steps, 0, '');
 }

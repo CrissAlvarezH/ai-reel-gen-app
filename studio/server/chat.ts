@@ -7,7 +7,7 @@ import path from 'node:path';
 import type {ChildProcess} from 'node:child_process';
 import {ROOT, VIDEOS, formatOf, httpError, listSlugs, styleOf, summary, title as videoTitle, validSlug, videoFormatOf} from './reels.ts';
 import {CONFIG, DATA, PROJECT, PROJECT_DIR, inProject, projectName, rel as relPath, resource, withProject} from './workspace.ts';
-import {AGENTS, EFFORT_LABELS, agentById, agentCli, currentAgent, type AgentCli, type AgentEvent} from './agent.ts';
+import {AGENTS, EFFORT_LABELS, agentById, agentCli, currentAgent, spawnErrorText, type AgentCli, type AgentEvent} from './agent.ts';
 import {IS_WIN, PY, VENV_BIN, readJson, writeJson} from './platform.ts';
 import {getKey} from './settings.ts';
 import {authorName, formatText, getChromeAccess, getImageSources, getProfile, getVoice, lastChatChoice, setLastChatChoice, videoVoice} from './config.ts';
@@ -917,7 +917,16 @@ export function send(key: string, {text, comments, refs: rawRefs, ideas: rawIdea
     });
   push({id: id(), role: 'user', text: text?.trim() ?? '', comments: comments ?? [], ...(refs.length ? {refs} : {}), ...(ideaRefs.length ? {ideas: ideaRefs} : {}), ...(images.length ? {images} : {}), ts: Date.now()});
 
-  const proc = cli.turn({prompt, systemPrompt: unattended ? `${SYSTEM(key)}\n${unattended.system}` : SYSTEM(key), resume, cwd: ROOT, env: {REEL_STUDIO: key, REEL_STUDIO_CHAT: chat, REEL_STUDIO_ROOT: ROOT, REEL_STUDIO_PROJECT: PROJECT_DIR, REEL_STUDIO_PROJECT_ID: PROJECT, ...unattended?.env}, model, effort, chrome: !unattended && getChromeAccess(), mode: unattended ? '' : modeOf(prev, cli)});
+  let proc: ReturnType<typeof cli.turn>;
+  try {
+    proc = cli.turn({prompt, systemPrompt: unattended ? `${SYSTEM(key)}\n${unattended.system}` : SYSTEM(key), resume, cwd: ROOT, env: {REEL_STUDIO: key, REEL_STUDIO_CHAT: chat, REEL_STUDIO_ROOT: ROOT, REEL_STUDIO_PROJECT: PROJECT_DIR, REEL_STUDIO_PROJECT_ID: PROJECT, ...unattended?.env}, model, effort, chrome: !unattended && getChromeAccess(), mode: unattended ? '' : modeOf(prev, cli)});
+  } catch (err) {
+    // It never started: nothing ran. The conversation says why, and whoever sent it hears the error (an automation may
+    // try again, in a new conversation).
+    push({id: id(), role: 'status', text: `No pude lanzar ${cli.label}: ${(err as Error).message}`, error: true, ts: Date.now()});
+    tellList();
+    throw err;
+  }
   // Starts from what it was (a new session from another agent starts empty).
   const run: Run = {dir, project: PROJECT, proc, pending: new Map(), started: Date.now(), live: '', tool: null, stderr: '', context: resume ? prev.context : undefined};
   const setContext = (ctx: ChatContext) => {
@@ -1069,7 +1078,7 @@ export function send(key: string, {text, comments, refs: rawRefs, ideas: rawIdea
   proc.on('error', (err) => {
     runs.delete(rk);
     for (const fn of turnEnded) fn();
-    push({id: id(), role: 'status', text: `No pude lanzar ${cli.label}: ${err.message}. Revisa Ajustes → Agente.`, error: true, ts: Date.now()});
+    push({id: id(), role: 'status', text: `No pude lanzar ${cli.label}: ${spawnErrorText(err)}. Revisa Ajustes → Agente.`, error: true, ts: Date.now()});
     tell({op: 'state', running: false});
     tellList();
     end(false, false);

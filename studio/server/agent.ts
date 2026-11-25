@@ -169,10 +169,49 @@ function shimTarget(cmd: string): string | null {
 const cleanup = (files: string[]) => files.forEach((f) => fs.rmSync(f, {force: true}));
 const start = (file: string, args: string[], opts: SpawnOptionsWithoutStdio) => {
   const c = command(file, args);
-  const p = spawn(c.file, c.args, {...opts, shell: c.shell});
+  let p: ChildProcessWithoutNullStreams;
+  try {
+    p = spawn(c.file, c.args, {...opts, shell: c.shell});
+  } catch (e) {
+    cleanup(c.temp);
+    throw new AgentStartError(path.basename(file), e as NodeJS.ErrnoException);
+  }
   if (c.temp.length) p.on('close', () => cleanup(c.temp)).on('error', () => cleanup(c.temp));
   return p;
 };
+
+// How many files this process has open, where the system can say (macOS, Linux); null elsewhere.
+export function openFiles(): number | null {
+  for (const d of ['/dev/fd', '/proc/self/fd'])
+    try {
+      return fs.readdirSync(d).length;
+    } catch {
+      /* not this system, or no descriptor left to read it with */
+    }
+  return null;
+}
+
+// The system ran out of something to give a new process (descriptors, processes, memory) rather than the program
+// being wrong or missing: the same command can work later.
+const SPENT = new Set(['EBADF', 'EMFILE', 'ENFILE', 'EAGAIN', 'ENOMEM']);
+// What went wrong starting a process, in words that say what to do. With "spawn EBADF" alone nobody can tell.
+export function spawnErrorText(e: NodeJS.ErrnoException) {
+  if (!SPENT.has(e.code ?? '')) return e.message;
+  const n = openFiles();
+  if (e.code === 'EAGAIN' || e.code === 'ENOMEM') return `${e.message}: el sistema no tiene recursos para un proceso nuevo ahora (demasiados procesos o poca memoria)`;
+  return `${e.message}: el estudio tiene ${n === null ? 'demasiados' : n.toLocaleString('es')} archivos abiertos y el sistema no deja abrir más para un proceso nuevo. Mira GET /api/watchers; reiniciar Reel Studio los libera`;
+}
+// The agent's process couldn't even start: nothing of it ran, so trying again can't do anything twice. retryable when
+// it was the system's resources, not a missing or broken program.
+export class AgentStartError extends Error {
+  code: string | undefined;
+  retryable: boolean;
+  constructor(name: string, cause: NodeJS.ErrnoException) {
+    super(`No se pudo iniciar ${name} (${spawnErrorText(cause)})`, {cause});
+    this.code = cause.code;
+    this.retryable = SPENT.has(cause.code ?? '');
+  }
+}
 
 // The lines of a CLI's JSON output that parse.
 const jsonLines = (out: string) =>

@@ -10,6 +10,7 @@ import * as cloud from './cloud.ts';
 import {GROUPS, classify, covers, isGroup, parseScope, scopeKey, type Channel, type Scope} from './sync-rules.ts';
 import {download, docOnDisk, land, loadState, netCause, peekState, review, runCycle, saveState, target, type Context, type CycleResult, type Failure} from './sync.ts';
 import {readJson, writeJson} from './platform.ts';
+import {watchTree, type TreeWatcher} from './tree-watch.ts';
 import {httpError} from './reels.ts';
 import {ROOT, finishProject, isProjectId, lessonsSeed, listProjects, projectDir, seedPaths} from './workspace.ts';
 import type {ServerEvent, SyncActivity, SyncCause, SyncClone, SyncConflict, SyncDetail, SyncFailures, SyncGroupId, SyncJob, SyncJobStats, SyncOverview, SyncPreview, SyncProjectStatus, SyncQueue} from '../shared/types.ts';
@@ -311,9 +312,11 @@ function announce(project: string, paths: string[]) {
 
 /* ───── The disk ───── */
 
-// One watcher per project that can enqueue: recursive, because a per-folder one would mean thousands of them with
-// Inspiración. Agents that write straight to disk are seen the same as the app's endpoints.
-const watchers = new Map<string, fs.FSWatcher>();
+// One watcher per project that can enqueue: the OS's recursive one where there is (tree-watch.ts), which restarts
+// itself when it fails. Agents that write straight to disk are seen the same as the app's endpoints.
+const watchers = new Map<string, TreeWatcher>();
+// What sync never takes (sync-rules): hidden files and folders, dependencies, Python's cache. Left out of the watch too.
+const unsynced = (rel: string) => rel.split('/').some((s) => s.startsWith('.') || s === 'node_modules' || s === '__pycache__');
 const pending = new Map<string, {timer: NodeJS.Timeout; first: number}>();
 const rendered = new Map<string, number>();
 const RENDER = /^videos\/([a-z0-9][a-z0-9-]{0,60})\/out\/([^/]+?)(\.raw)?\.mp4$/i;
@@ -372,23 +375,14 @@ function onDisk(project: string, dir: string, nameIn: string | null) {
 export function refreshWatchers() {
   const wanted = new Set(ROOT ? listProjects().filter((p) => eligible(projectDir(p.id))).map((p) => p.id) : []);
   for (const [id, w] of watchers) {
-    if (wanted.has(id)) continue;
+    if (wanted.has(id) && w.state !== 'failed') continue;
     w.close();
     watchers.delete(id);
   }
   for (const id of wanted) {
     if (watchers.has(id)) continue;
     const dir = projectDir(id);
-    try {
-      const w = fs.watch(dir, {recursive: true}, (_ev, name) => onDisk(id, dir, name));
-      w.on('error', () => {
-        w.close();
-        watchers.delete(id);
-      });
-      watchers.set(id, w);
-    } catch (e) {
-      console.error('[sync] no se pudo vigilar', id, (e as Error).message);
-    }
+    watchers.set(id, watchTree(dir, {label: `sync ${id}`, noise: false, ignore: unsynced, onChange: (rel) => onDisk(id, dir, rel)}));
   }
 }
 
