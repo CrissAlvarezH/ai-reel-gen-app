@@ -28,6 +28,7 @@ import {StudioProvider, loadOpenProject, useStudio} from './studio';
 import {Welcome} from './Welcome';
 import {CloudIndicator, CloudProjectsPrompt} from './CloudSettings';
 import {useSocket, workspaceApi, type WorkspaceStatus} from './api';
+import {ServerDown} from './ServerDown';
 import {ConfirmProvider} from './confirm';
 import {CloudKeysOffer} from './CloudKeys';
 import './store/useThemeStore'; // follows the system theme while the preference is "system"
@@ -198,6 +199,7 @@ void loadOpenProject().then(() => createRoot(document.getElementById('root')!).r
       <ConfirmProvider>
         <Root />
         <CloudKeysOffer />
+        <ServerDown />
       </ConfirmProvider>
     </TooltipProvider>
   </StrictMode>,

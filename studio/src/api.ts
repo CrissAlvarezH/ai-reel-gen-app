@@ -202,8 +202,13 @@ export const workspaceApi = {
   reveal: () => post('/api/workspace/reveal'),
 };
 
-// The desktop app's bridge (desktop/preload.cjs): a native folder picker. Absent in a browser.
-export const desktop = (window as unknown as {reelStudio?: {pickFolder: (defaultPath?: string) => Promise<string | null>}}).reelStudio ?? null;
+// The desktop app's bridge (desktop/preload.cjs): a native folder picker, and starting the server again when it
+// stopped answering (absent in a window opened before the app had it). Absent in a browser.
+type DesktopBridge = {
+  pickFolder: (defaultPath?: string) => Promise<string | null>;
+  restartServer?: () => Promise<{ok: boolean; error?: string; log?: string}>;
+};
+export const desktop = (window as unknown as {reelStudio?: DesktopBridge}).reelStudio ?? null;
 
 /* ───── Settings (API keys, local mode, agent) ───── */
 

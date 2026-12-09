@@ -58,11 +58,57 @@ async function ensureServer(): Promise<void> {
   await Promise.race([ready, exited]);
 }
 
+// Starts the server again when it stopped answering (it crashed, or was started elsewhere and died): the page's
+// "Reiniciar servidor" (src/ServerDown.tsx) and the window's own page when it can't load. Its own server, if
+// still alive but not answering, is stopped first. One restart at a time.
+let restarting: Promise<{ok: boolean; error?: string; log?: string}> | null = null;
+function restartServer() {
+  restarting ??= (async () => {
+    if (await up()) return {ok: true};
+    const old = server;
+    server = null;
+    log = '';
+    if (old && old.exitCode === null && old.signalCode === null) {
+      const gone = new Promise((r) => old.once('exit', r));
+      old.kill('SIGTERM');
+      await Promise.race([gone, new Promise((r) => setTimeout(r, 3000))]);
+      if (old.exitCode === null && old.signalCode === null) old.kill('SIGKILL');
+    }
+    try {
+      await ensureServer();
+      return {ok: true};
+    } catch (e) {
+      return {ok: false, error: (e as Error).message, log: log.slice(-2000)};
+    }
+  })().finally(() => (restarting = null));
+  return restarting;
+}
+
 const page = (body: string) =>
   `data:text/html;charset=utf-8,${encodeURIComponent(
     `<!doctype html><html><body style="margin:0;height:100vh;display:grid;place-items:center;background:${bg()};color:${fg()};font:14px -apple-system,system-ui,'Segoe UI',sans-serif;-webkit-app-region:drag">${body}</body></html>`,
   )}`;
 const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'})[c]!);
+// The button on the window's own pages: a link to this address, which will-navigate turns into a restart
+// (an http one: Electron doesn't ask will-navigate about about:blank).
+const RESTART = `${URL}/__reiniciar-servidor`;
+const restartButton = (label: string) =>
+  `<a href="${RESTART}" style="-webkit-app-region:no-drag;display:inline-block;margin-top:16px;padding:8px 14px;border-radius:8px;background:${fg()};color:${bg()};text-decoration:none;font-weight:500">${label}</a>`;
+const failedPage = (message: string, output: string) =>
+  page(
+    `<div style="max-width:640px"><p style="color:${nativeTheme.shouldUseDarkColors ? '#fafafa' : '#0a0a0a'}">${esc(message)}</p>${output ? `<pre style="white-space:pre-wrap;font-size:11px">${esc(output)}</pre>` : ''}${restartButton('Reiniciar servidor')}</div>`,
+  );
+let starting = false; // while open() or a restart loads pages itself
+
+async function restartFromWindow() {
+  if (starting) return;
+  starting = true;
+  await win?.loadURL(page('Reiniciando el servidor…'));
+  const r = await restartServer();
+  if (r.ok) await win?.loadURL(URL).catch(() => {});
+  else await win?.loadURL(failedPage(`No pude arrancar el servidor: ${r.error}`, r.log ?? ''));
+  starting = false;
+}
 
 async function open() {
   win = new BrowserWindow({
@@ -85,21 +131,33 @@ async function open() {
     return {action: 'deny'};
   });
   win.webContents.on('will-navigate', (e, url) => {
+    if (url === RESTART) {
+      e.preventDefault();
+      void restartFromWindow();
+      return;
+    }
     if (!url.startsWith(URL) && !url.startsWith('data:')) {
       e.preventDefault();
       shell.openExternal(url);
     }
   });
 
+  // Reloading (⌘R) or opening a page while the server is down: say so, with a button to start it again,
+  // instead of Chromium's blank error.
+  win.webContents.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
+    if (starting || !isMainFrame || code === -3 /* aborted: another load replaced it */ || !url.startsWith(URL)) return;
+    void win?.loadURL(failedPage('El servidor de Reel Studio no responde.', ''));
+  });
+
+  starting = true;
   await win.loadURL(page('Arrancando Reel Studio…'));
   try {
     await ensureServer();
     await win?.loadURL(URL);
   } catch (e) {
-    await win?.loadURL(
-      page(`<div style="max-width:640px"><p style="color:#fafafa">No pude arrancar el servidor: ${esc((e as Error).message)}</p><pre style="white-space:pre-wrap;font-size:11px">${esc(log.slice(-2000))}</pre></div>`),
-    );
+    await win?.loadURL(failedPage(`No pude arrancar el servidor: ${(e as Error).message}`, log.slice(-2000)));
   }
+  starting = false;
 }
 
 app.setName('Reel Studio');
@@ -120,6 +178,8 @@ else {
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     return r.canceled ? null : r.filePaths[0];
   });
+  // The page's "Reiniciar servidor", when it lost the server (src/ServerDown.tsx).
+  ipcMain.handle('restart-server', () => restartServer());
   app.whenReady().then(open);
   // Mac: closing the window keeps the app (and the server) in the Dock; clicking it reopens the window.
   app.on('activate', () => {
