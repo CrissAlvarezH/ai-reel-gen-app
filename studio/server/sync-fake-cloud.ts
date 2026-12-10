@@ -95,7 +95,7 @@ export function fakeCloud() {
       if (url.pathname === '/api/studio/heartbeat') return send(200, {ok: true, every: 30_000});
       if (url.pathname === '/api/motor/jobs/claim') return send(200, {job: ctl.jobs.shift() ?? null});
       if (/^\/api\/motor\/jobs\/[^/]+\/(finish|progress)$/.test(url.pathname)) return send(200, url.pathname.endsWith('progress') ? {cancel: false} : {ok: true});
-      if (url.pathname === '/api/motor/automation-runs') return send(200, {ok: true});
+      if (url.pathname === '/api/motor/automation-runs' || url.pathname === '/api/motor/library') return send(200, {ok: true});
       if (url.pathname === '/api/studio/projects') return send(200, {projects: [...projects.values()].filter((p) => p.kind === 'channel' && !p.deleted).map(view)});
       const m = /^\/api\/studio\/projects\/([^/]+)(\/sync\/(.+))?$/.exec(url.pathname);
       if (!m) return send(404, {error: 'no'});

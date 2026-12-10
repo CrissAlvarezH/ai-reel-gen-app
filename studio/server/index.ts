@@ -43,6 +43,8 @@ import * as publish from './publish.ts';
 import {coalescer, watchTree, type TreeWatcher, type TreeWatchOptions} from './tree-watch.ts';
 import {MOTOR, MOTOR_TIMING, every} from './motor.ts';
 import * as motorJobs from './motor-jobs.ts';
+import * as library from './library-report.ts';
+import {removeReel} from './remove-reel.ts';
 import type {Agent, IdeasBoard, ServerEvent} from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 4000);
@@ -358,14 +360,8 @@ app.post('/api/reels', handle(async (req) => {
 // reel in Mi cuenta stays, without the link to it (the index works that out again). Not while something is writing
 // into the folder.
 app.delete('/api/reels/:slug', reel, handle((req) => {
-  const {slug} = req.params;
-  if (chat.running(slug)) throw httpError(409, 'El agente está trabajando en este video: detenlo antes de borrarlo.');
-  if (installing(slug)) throw httpError(409, 'Aún se están instalando sus dependencias: inténtalo en un momento.');
-  if (carousel.rendering(slug)) throw httpError(409, 'Se está renderizando una versión: inténtalo cuando termine.');
-  fs.rmSync(path.join(VIDEOS, slug), {recursive: true, force: true, maxRetries: 3});
-  chat.remove(slug);
-  db.sync(true);
-  send({type: 'changed', slug});
+  removeReel(req.params.slug);
+  send({type: 'changed', slug: req.params.slug});
 }));
 
 // Agent conversations (server/chat.ts): one per reel, plus the general one used from the library (key _general).
@@ -958,6 +954,8 @@ server.listen(PORT, HOST, () => {
   if (MOTOR) syncQueue.startPull(MOTOR_TIMING.pullEvery);
   // The web creates projects and changes keys in the account; the motor brings them here.
   if (MOTOR) every(MOTOR_TIMING.accountEvery, async () => (await syncQueue.adoptWebProjects(), await cloud.followAccountKeys()));
+  // The Biblioteca on the web: each linked project's videos as this computer sees them, with or without its window.
+  every(library.LIBRARY_REPORT.every, library.reportLibraries);
   if (HOST === '0.0.0.0') {
     const ips = Object.values(os.networkInterfaces())
       .flat()
