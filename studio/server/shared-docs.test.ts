@@ -7,6 +7,7 @@ import {test} from 'node:test';
 import * as ideas from '../shared/docs/ideas.ts';
 import {mergeAudience, readAudience} from '../shared/docs/audience.ts';
 import {cleanFormat, mergeProfile, readProfile} from '../shared/docs/profile.ts';
+import * as sources from '../shared/docs/sources.ts';
 import {mergeImages, mergeVoice, readImages, readSocial, readVoice, socialDoc} from '../shared/docs/settings.ts';
 
 test('cleanFormat is the same check as scripts/new-video.mjs', async () => {
@@ -58,4 +59,25 @@ test('social: the saved one, else the first with a key, else Apify; an unknown o
   assert.equal(readSocial(null, (k) => k === 'SCRAPECREATORS_API_KEY'), 'scrapecreators');
   assert.equal(readSocial({source: 'otro'}, () => false), 'apify');
   assert.throws(() => socialDoc('otro'), /fuente desconocida/);
+});
+
+test('sources: none yet is empty, a broken document stops a change, and removing a source takes its results', () => {
+  assert.deepEqual(sources.readSources(undefined), []);
+  assert.throws(() => sources.readItems(null), /no se puede leer sources\/items.json/);
+  const all = sources.readSources({sources: [{id: 's1', name: 'Blog', links: ['https://a.com/blog']}, {nope: 1}]});
+  assert.deepEqual(all.map((s) => [s.id, s.links[0].label, s.enabled]), [['s1', 'a.com', true]]);
+  const items = sources.readItems({items: [{id: 'i1', source: 's1', title: 'Uno', state: 'raro'}, {id: 'i2', source: 'otra', title: 'Dos'}]});
+  assert.equal(items[0].state, 'new');
+  assert.deepEqual(sources.removeSource(all, items, 'blog'), ['i1']);
+  assert.deepEqual([all.length, items.map((i) => i.id)], [0, ['i2']]);
+});
+
+test('sources: the table searches the text too when it can read it', () => {
+  const all = sources.readSources({sources: [{id: 's1', name: 'Blog'}]});
+  const items = sources.readItems({items: [{id: 'i1', source: 's1', title: 'Uno'}, {id: 'i2', source: 's1', title: 'Dos'}]});
+  assert.equal(sources.listItems(items, all, {q: 'cifra'}).total, 0);
+  assert.deepEqual(sources.listItems(items, all, {q: 'cifra'}, (id) => (id === 'i2' ? 'una cifra récord' : '')).rows.map((r) => r.id), ['i2']);
+  const {markdown} = sources.editItem(items, 'i1', {state: 'used', tags: 'IA, ia, Nube'});
+  assert.deepEqual([items[0].state, items[0].tags, markdown], ['used', ['ia', 'nube'], null]);
+  assert.throws(() => sources.editItem(items, 'i1', {state: 'otro'}), /estado no válido/);
 });
