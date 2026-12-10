@@ -53,7 +53,8 @@ function PostedBadge({p}: {p: NonNullable<ReelSummary['instagram']>}) {
   );
 }
 
-// Deleting a publication can't be undone, so it asks for a word typed out, not just a click.
+// Deleting a publication sends its folder to the Trash of his computer (server/remove-reel.ts), with its conversations
+// gone for good, so it still asks for a word typed out, not just a click.
 const CONFIRM_WORD = 'borrar';
 function DeleteReel({reel: r, onClose, onDeleted}: {reel: ReelSummary; onClose: () => void; onDeleted: () => void}) {
   const [typed, setTyped] = useState('');
@@ -87,8 +88,8 @@ function DeleteReel({reel: r, onClose, onDeleted}: {reel: ReelSummary; onClose: 
             <AlertDialogTitle>¿Borrar «{r.title ?? r.slug}»?</AlertDialogTitle>
             <AlertDialogDescription>
               {r.kind === 'carousel'
-                ? 'Se borra para siempre todo lo de este carrusel: sus láminas, sus versiones renderizadas, sus imágenes y sus conversaciones con el agente. No se puede deshacer.'
-                : 'Se borra para siempre todo lo de este video: sus versiones renderizadas, el guion, la voz, las imágenes, tu grabación si la tiene y sus conversaciones con el agente. No se puede deshacer.'}
+                ? 'Su carpeta va a la papelera de tu equipo con todo lo de este carrusel: sus láminas, sus versiones renderizadas y sus imágenes. Desde ahí puedes recuperarla. Sus conversaciones con el agente se borran para siempre.'
+                : 'Su carpeta va a la papelera de tu equipo con todo lo de este video: sus versiones renderizadas, el guion, la voz, las imágenes y tu grabación si la tiene. Desde ahí puedes recuperarla. Sus conversaciones con el agente se borran para siempre.'}
               {r.instagram && ' El reel publicado en Instagram no se toca y sigue en Mi cuenta.'}
             </AlertDialogDescription>
           </AlertDialogHeader>

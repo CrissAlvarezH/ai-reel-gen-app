@@ -3,7 +3,7 @@
 // the server modules share (running a command, JSON files).
 import fs from 'node:fs';
 import path from 'node:path';
-import {execFile, spawn, type ChildProcess, type SpawnOptions} from 'node:child_process';
+import {execFile, execFileSync, spawn, type ChildProcess, type SpawnOptions} from 'node:child_process';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_MAC = process.platform === 'darwin';
@@ -13,6 +13,27 @@ export function reveal(dir: string, selectFile = false) {
   const cmd = IS_MAC ? 'open' : IS_WIN ? 'explorer' : 'xdg-open';
   const args = selectFile ? (IS_MAC ? ['-R', dir] : IS_WIN ? [`/select,${dir}`] : [path.dirname(dir)]) : [dir];
   spawn(cmd, args, {stdio: 'ignore', detached: true}).on('error', () => {}).unref();
+}
+
+// Move a file or folder to the system's Trash (Papelera, Recycle Bin), where it can still be recovered: macOS 15+'s
+// trash command (Finder before it), PowerShell's Recycle Bin, gio on Linux. Throws if it couldn't, rather than deleting
+// it for good. REEL_STUDIO_TRASH (tests): a folder that stands in for the Trash.
+export function toTrash(p: string) {
+  const fake = process.env.REEL_STUDIO_TRASH;
+  if (fake) {
+    fs.mkdirSync(fake, {recursive: true});
+    return fs.renameSync(p, path.join(fake, `${path.basename(p)}-${Date.now()}`));
+  }
+  const run = (file: string, args: string[]) => execFileSync(file, args, {stdio: 'ignore', timeout: 60_000, windowsHide: true});
+  if (IS_MAC) {
+    if (fs.existsSync('/usr/bin/trash')) return void run('/usr/bin/trash', [p]);
+    return void run('osascript', ['-e', 'on run argv', '-e', 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)', '-e', 'end run', p]);
+  }
+  if (IS_WIN) {
+    const kind = fs.statSync(p).isDirectory() ? 'DeleteDirectory' : 'DeleteFile';
+    return void run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::${kind}($args[0], 'OnlyErrorDialogs', 'SendToRecycleBin')`, p]);
+  }
+  run('gio', ['trash', p]);
 }
 
 // A .cmd or .bat (npm.cmd, a claude.cmd shim…) only runs through a shell, on Windows.
