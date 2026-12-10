@@ -451,6 +451,36 @@ export async function pullOnce() {
     pulling = false;
   }
 }
+// The motor brings the projects made on the web by itself (the app with its window offers them in "En tu cuenta"). Each
+// one once per workspace: one deleted here doesn't come back. Not one another computer already runs.
+const adoptedFile = () => path.join(ROOT, '.reel-studio', 'adopted.json');
+const adopted = () => new Set(readJson<string[]>(adoptedFile()) ?? []);
+let adopting = false;
+export async function adoptWebProjects() {
+  if (adopting || !ROOT || !cloud.signedIn()) return [];
+  adopting = true;
+  const brought: string[] = [];
+  try {
+    const {remoteOnly, error} = await cloud.projects();
+    if (error) return [];
+    const done = adopted();
+    for (const c of remoteOnly) {
+      const primary = c.sync?.primaryDeviceId ?? null;
+      if (c.origin !== 'web' || done.has(c.id) || (primary && primary !== cloud.deviceId())) continue;
+      // Marked once it's all here: one cut in the middle is tried again on the next round, in the same folder.
+      const root = ROOT;
+      await clone(c.id, {claim: true, onDone: () => ROOT === root && writeJson(adoptedFile(), [...adopted(), c.id])});
+      brought.push(c.id);
+    }
+  } catch (e) {
+    const err = e as {offline?: boolean; status?: number; oldServer?: boolean};
+    if (!err.offline && err.status !== 401 && !err.oldServer) console.warn('[sync] no pude traer los proyectos creados en la web:', (e as Error).message);
+  } finally {
+    adopting = false;
+  }
+  return brought;
+}
+
 export function startPull(everyMs: number) {
   clearInterval(pullTimer);
   void pullOnce();
@@ -770,7 +800,9 @@ function folderFor(cloudId: string, slug: string) {
 
 export const partial = (cloudId: string) => clones.get(cloudId) ?? null;
 
-export async function clone(cloudIdIn: unknown) {
+// claim: this computer takes the project's automations if nobody has them yet (the motor bringing one made on the web).
+// onDone: once it's all here.
+export async function clone(cloudIdIn: unknown, {claim = false, onDone}: {claim?: boolean; onDone?: () => void} = {}) {
   if (!cloud.validCloudId(cloudIdIn)) throw httpError(400, 'ese proyecto de tu cuenta no es válido');
   const cloudId = cloudIdIn;
   if (!ROOT) throw httpError(409, 'aún no hay carpeta de trabajo');
@@ -785,7 +817,8 @@ export async function clone(cloudIdIn: unknown) {
   const entry: SyncClone = {cloudId, folder, running: true, done: 0, total: 0, error: null};
   clones.set(cloudId, entry);
   const root = ROOT;
-  void bringOver(dir, root, cloudId, folder, remote.name, remote.localCreated ?? Date.now(), entry)
+  void bringOver(dir, root, cloudId, folder, remote.name, remote.localCreated ?? Date.now(), entry, claim)
+    .then(() => onDone?.())
     .catch((e) => {
       entry.error = (e as Error).message;
       emit(folder, 'error');
@@ -796,7 +829,7 @@ export async function clone(cloudIdIn: unknown) {
   return entry;
 }
 
-async function bringOver(dir: string, root: string, cloudId: string, folder: string, name: string, created: number, entry: SyncClone) {
+async function bringOver(dir: string, root: string, cloudId: string, folder: string, name: string, created: number, entry: SyncClone, claim: boolean) {
   const active = new Set(GROUPS);
   const st = loadState(dir, 'project', cloudId);
   saveState(dir, 'project', {...st, firstFullAt: st.firstFullAt ?? Date.now()});
@@ -816,7 +849,7 @@ async function bringOver(dir: string, root: string, cloudId: string, folder: str
   // Only now does the app see it: complete, or not at all.
   finishProject(folder, name, created);
   // After project.json: without it the link won't save which computer runs the automations, and this one would run them too.
-  await refreshRemote(dir, cloudId, false).catch(() => {});
+  await refreshRemote(dir, cloudId, claim).catch(() => {});
   clones.delete(cloudId);
   send({type: 'projects'});
   cloud.announceProjects();

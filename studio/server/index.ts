@@ -41,7 +41,7 @@ import * as db from './db.ts';
 import * as uploads from './uploads.ts';
 import * as publish from './publish.ts';
 import {coalescer, watchTree, type TreeWatcher, type TreeWatchOptions} from './tree-watch.ts';
-import {MOTOR, MOTOR_TIMING} from './motor.ts';
+import {MOTOR, MOTOR_TIMING, every} from './motor.ts';
 import type {Agent, IdeasBoard, ServerEvent} from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 4000);
@@ -941,9 +941,11 @@ server.listen(PORT, HOST, () => {
   automations.startScheduler(() => send({type: 'automations'}));
   factAudit.startScanner();
   cloud.startPing();
-  cloud.startHeartbeat(MOTOR);
+  cloud.startHeartbeat(MOTOR, async () => ({agents: await chat.automationAgents()}));
   syncQueue.startSync();
   if (MOTOR) syncQueue.startPull(MOTOR_TIMING.pullEvery);
+  // The web creates projects and changes keys in the account; the motor brings them here.
+  if (MOTOR) every(MOTOR_TIMING.accountEvery, async () => (await syncQueue.adoptWebProjects(), await cloud.followAccountKeys()));
   if (HOST === '0.0.0.0') {
     const ips = Object.values(os.networkInterfaces())
       .flat()

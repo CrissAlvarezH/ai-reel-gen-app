@@ -247,7 +247,7 @@ function refreshTray() {
     ...(account ? [{label: account, enabled: false}] : []),
     ...(info && !info.workspace ? [{label: 'Falta elegir la carpeta de trabajo (en la app con ventana)', enabled: false}] : []),
     {type: 'separator'},
-    {label: 'Abrir Reel Studio en la web', enabled: !!c?.url, click: () => void shell.openExternal(`${c!.url}/panel`)},
+    {label: 'Abrir Reel Studio en la web', enabled: !!c?.url, click: () => void shell.openExternal(`${c!.url}/studio/`)},
     {label: 'Ver registro', enabled: !!logFile, click: () => void shell.openPath(logFile!)},
     {label: 'Reiniciar el motor', enabled: phase !== 'starting', click: () => void restartMotor()},
     ...(app.isPackaged

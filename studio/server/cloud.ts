@@ -161,16 +161,18 @@ export function startPing() {
 
 // Tells the account this computer is running, every HEARTBEAT_MS while signed in (the panel's Equipos, and the web
 // knowing whether a motor can take work). headless: running as the motor, with no window. An account server from
-// before heartbeats answers 404: it stops asking until the studio restarts.
+// before heartbeats answers 404: it stops asking until the studio restarts. extra: more of what this computer offers
+// (its agent CLIs and models, for the web's Automatizaciones); one that fails leaves it out of that beat.
 const HEARTBEAT_MS = 30_000;
 const APP_VERSION = readJson<{version?: string}>(path.resolve(import.meta.dirname, '..', 'package.json'))?.version ?? null;
-export function startHeartbeat(headless: boolean) {
+export function startHeartbeat(headless: boolean, extra?: () => Promise<Record<string, unknown>>) {
   let timer: NodeJS.Timeout | undefined;
   let old = false;
   const beat = async () => {
     if (old || !signedIn()) return;
     try {
-      await call('/api/studio/heartbeat', {body: {version: APP_VERSION, headless}, timeout: 15_000, routeIsNew: true});
+      const more = extra ? await extra().catch(() => ({})) : {};
+      await call('/api/studio/heartbeat', {body: {version: APP_VERSION, headless, ...more}, timeout: 15_000, routeIsNew: true});
     } catch (e) {
       if ((e as {oldServer?: boolean}).oldServer) {
         old = true;
@@ -616,6 +618,28 @@ export async function moveMissingKeys(direction: unknown): Promise<CloudKeysMove
     }
   }
   return {...(await keysStatus()), moved, failed};
+}
+
+// The motor: what the account has wins (he changes keys on the web). A key missing here or different comes down; one
+// only here stays (it may never have gone up). A version that failed its check isn't tried again until it changes.
+const keyTried = new Map<string, string>();
+export async function followAccountKeys() {
+  if (!signedIn()) return [];
+  const st = await keysStatus();
+  if (st.error) return [];
+  const pulled: string[] = [];
+  for (const k of st.keys) {
+    if ((k.state !== 'cloud' && k.state !== 'different') || k.unreadable || keyTried.get(k.name) === k.updatedAt) continue;
+    try {
+      await pullKey(k.name);
+      keyTried.delete(k.name);
+      pulled.push(k.name);
+    } catch (e) {
+      keyTried.set(k.name, k.updatedAt ?? '');
+      console.warn(`[cuenta] no pude traer ${k.label}:`, (e as Error).message);
+    }
+  }
+  return pulled;
 }
 
 /* ───── Name ───── */

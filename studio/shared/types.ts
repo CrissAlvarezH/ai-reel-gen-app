@@ -759,6 +759,7 @@ export type CloudProjectView = {
   createdAt: string;
   updatedAt: string;
   sync: SyncRemoteState | null;
+  origin?: 'app' | 'web'; // where it was created: a computer, or the web (the motor brings those by itself)
 };
 export type CloudProjectState = 'none' | 'pending' | 'linked' | 'other-account' | 'local-only' | 'deleted';
 export type LocalCloudProject = {id: string; name: string; created: number; cloudId: string | null; state: CloudProjectState};
