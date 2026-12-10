@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server/index.ts",
     "dev": "node --disable-warning=ExperimentalWarning --watch-path=server --watch-path=shared server/index.ts",
-    "motor": "REEL_STUDIO_MOTOR=1 node --disable-warning=ExperimentalWarning server/index.ts",
+    "motor": "REEL_STUDIO_MOTOR=1 node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/index.ts",
     "desktop": "electron desktop/main.ts",
     "desktop:motor": "electron desktop/main.ts --motor",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.server.json",
