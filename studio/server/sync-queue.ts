@@ -19,7 +19,7 @@ const HISTORY = 20;
 const KEPT_WARNINGS = 50; // the rest is in the failures' groups: a job with thousands of lines would weigh on every read
 const FAILURE_GROUPS = 10;
 const FAILURE_SAMPLE = 5;
-export const timing = {groupWait: 30_000, maxWait: 5 * 60_000, renderWait: 3_000, retries: [60_000, 5 * 60_000, 15 * 60_000], statusCache: 15_000};
+export const timing = {catchUpPoll: 500, groupWait: 30_000, maxWait: 5 * 60_000, renderWait: 3_000, retries: [60_000, 5 * 60_000, 15 * 60_000], statusCache: 15_000};
 
 let send: (e: ServerEvent) => void = () => {};
 let videoBusy: (dir: string, slug: string) => boolean = () => false;
@@ -452,6 +452,23 @@ export async function pullOnce() {
     pulling = false;
   }
 }
+// Until this computer has the account's project at least as it was at rev (what a job from the web was asked on): a
+// full sync if it's behind, waited for up to `wait` ms. false: it didn't catch up in time.
+// there: what the job needs is here already (what came down first), so it needn't wait for the rest of the sync.
+export async function catchUp(project: string, rev: number, wait = 90_000, there: () => boolean = () => false) {
+  const dir = projectDir(project);
+  const cloudId = cloud.syncLink(dir)?.cloudId;
+  if (!cloudId) return false;
+  const ready = () => loadState(dir, 'project', cloudId).baseRev >= rev || there();
+  if (loadState(dir, 'project', cloudId).baseRev >= rev) return true;
+  enqueue(project, 'full', {trigger: 'manual'}); // now: one waiting to retry later doesn't make the job wait
+  for (const end = Date.now() + wait; Date.now() < end; ) {
+    await new Promise((r) => setTimeout(r, timing.catchUpPoll));
+    if (ready()) return true;
+  }
+  return false;
+}
+
 // The motor brings the projects made on the web by itself (the app with its window offers them in "En tu cuenta"). Each
 // one once per workspace: one deleted here doesn't come back. Not one another computer already runs.
 const adoptedFile = () => path.join(ROOT, '.reel-studio', 'adopted.json');

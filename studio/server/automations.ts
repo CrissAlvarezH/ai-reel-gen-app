@@ -36,6 +36,14 @@ const KEEP_RUNS = 50;
 const newId = doc.newId;
 const fileOf = (project: string) => path.join(projectDir(project), doc.AUTOMATIONS_PATH);
 // The rules (shared/docs/automations.ts) on the file; one that can't be read stops there.
+// Whether that project has that automation (a job from the web waits for it to come).
+export const has = (project: string, id: string) => {
+  try {
+    return read(fileOf(project)).automations.some((a) => a.id === id);
+  } catch {
+    return false;
+  }
+};
 const read = (file: string): Store => doc.readStore(fs.existsSync(file) ? (readJson(file) ?? null) : undefined, rel(file));
 
 // The runs going on. file: pinned when it started, since the workspace may change before its last event arrives.
