@@ -9,6 +9,8 @@ import {mergeAudience, readAudience} from '../shared/docs/audience.ts';
 import {cleanFormat, mergeProfile, readProfile} from '../shared/docs/profile.ts';
 import * as sources from '../shared/docs/sources.ts';
 import * as automations from '../shared/docs/automations.ts';
+import * as own from '../shared/docs/account.ts';
+import {cleanJob} from '../shared/docs/jobs.ts';
 import {mergeImages, mergeVoice, readImages, readSocial, readVoice, socialDoc} from '../shared/docs/settings.ts';
 
 test('cleanFormat is the same check as scripts/new-video.mjs', async () => {
@@ -117,4 +119,45 @@ test('automations: a broken document stops a change; steps are checked against w
   automations.remove(s, a.id);
   assert.equal(s.automations.length, 0);
   assert.throws(() => automations.remove(s, a.id), {status: 404});
+});
+
+test('Mi cuenta: each reel\'s row, the account\'s numbers and the table, as the index has them', () => {
+  const files = (views: number | null, extra: string[] = [], o: Partial<own.OwnFiles> = {}): own.OwnFiles => ({reel: {caption: 'Ahorro fácil', views, likes: 10, comments: 0, duration: 40, posted: '2026-11-01T00:00:00Z'}, analysis: null, transcript: null, insights: null, files: new Set(['reel.json', ...extra]), ...o});
+  const rows = [
+    own.ownRow('AAAAA1', files(100)),
+    own.ownRow('AAAAA2', files(200, ['transcript.json', 'hook.jpg'], {transcript: {text: 'hola', wps: 2} as never})),
+    own.ownRow('AAAAA3', files(300, [], {analysis: {topic: 'Pensiones'} as never, insights: {metrics: {avgWatchMs: 20_000, saves: 4}}})),
+    own.ownRow('AAAAA4', files(400, [], {reel: {error: 'caducó', views: 400}})),
+    own.ownRow('AAAAA5', files(null)),
+  ];
+  assert.deepEqual(rows.map((r) => r.state), ['pending', 'processed', 'ready', 'error', 'pending']);
+  assert.equal(rows[2].retention, 0.5);
+  assert.equal(rows[0].engagement, 0.1);
+  const r = own.withRatios(rows);
+  assert.equal(r.median, null); // 4 with views: fewer than 5
+  const more = own.withRatios([...rows, own.ownRow('AAAAA6', files(500))]);
+  assert.equal(more.median, 300);
+  const s = own.summary(more.rows, more.median);
+  assert.deepEqual(s.top.map((x) => x.code), ['AAAAA6', 'AAAAA4', 'AAAAA3']);
+  assert.equal('search' in s.top[0], false);
+  assert.deepEqual(s.states, {pending: 3, processed: 1, ready: 1, error: 1});
+  const page = own.list(more.rows, own.listQuery({sort: 'views', desc: 'false', state: 'unanalysed'}));
+  assert.deepEqual(page.rows.map((x) => x.code), ['AAAAA1', 'AAAAA2', 'AAAAA6', 'AAAAA5']); // no views: last
+  assert.deepEqual(own.list(more.rows, own.listQuery({q: 'pension'})).rows.map((x) => x.code), ['AAAAA3']);
+  assert.equal(own.rankOf(more.rows, more.rows[2]), 3);
+  assert.equal(own.rankOf(more.rows, more.rows[4]), 0);
+  assert.equal(own.usernameOf('https://www.instagram.com/Mi.Cuenta/'), 'mi.cuenta');
+  assert.equal(own.usernameOf('@ana_1'), 'ana_1');
+  assert.equal(own.usernameOf('https://www.instagram.com/reel/ABC123/'), null);
+  assert.equal(own.usernameOf('dos cuentas'), null);
+});
+
+test('Mi cuenta\'s jobs: a download\'s size, the reels to analyse', () => {
+  assert.deepEqual(cleanJob('account.fetch', {limit: 20}).params, {limit: 20});
+  assert.throws(() => cleanJob('account.fetch', {limit: 0}), /reels/);
+  assert.deepEqual(cleanJob('account.analyse', {all: true, codes: ['x']}).params, {all: true});
+  assert.deepEqual(cleanJob('account.analyse', {codes: ['AAAAA1', 'AAAAA1']}).params, {codes: ['AAAAA1']});
+  assert.throws(() => cleanJob('account.analyse', {codes: ['../x']}), /reel no es válido/);
+  assert.throws(() => cleanJob('account.analyse', {}), /elige los reels/);
+  assert.throws(() => cleanJob('account.refresh', {}), /reel no es válido/);
 });

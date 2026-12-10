@@ -98,7 +98,33 @@ const inspiring = (start: (p: Record<string, unknown>) => unknown) => async (pro
   return follow(job, inspirationFollowing(), stopInspiration);
 };
 
+// Mi cuenta: a download or one reel's numbers again run in the job's project (it needn't be the open one) and last as
+// long as the job; "Analizar" works on the open project, like Inspiración, and reports each reel's state until it ends.
+const errorOf = (p: Promise<unknown>) => p.then(() => null, (e: Error) => e.message ?? String(e));
+const accountWork = (text: string, data: unknown, work: () => Promise<unknown>) => (job: ClaimedJob) => follow(job, {report: () => ({text, data}), done: errorOf(work())}, () => {});
+const accountFollowing = (): Following => ({
+  report: () => {
+    const a = account.activity();
+    return {text: a.analysis ? `analizando ${a.analysis.done}/${a.analysis.total}` : 'analizando', ...(a.analysis?.total ? {pct: Math.round((100 * a.analysis.done) / a.analysis.total)} : {}), data: a};
+  },
+  done: (async () => {
+    while (account.analysing()) await new Promise((r) => setTimeout(r, timing.progress));
+    return null;
+  })(),
+});
+
 const HANDLERS: Record<JobType, Handler> = {
+  'account.fetch': (project, p, job) => accountWork('descargando tus reels', {job: {limit: p.limit, started: Date.now()}}, () => account.refreshProject(project, p.limit))(job),
+  'account.refresh': (project, p, job) => accountWork('actualizando sus métricas', {refreshing: [p.code]}, () => account.refreshProjectReel(project, p.code as string))(job),
+  'account.analyse': async (project, p, job) => {
+    openFor(project);
+    await account.analyseReels(p);
+    return follow(job, accountFollowing(), () => account.analysing() && account.stopAnalysis());
+  },
+  'account.stop': (project) => {
+    if (project !== PROJECT) throw Object.assign(new Error('no se está analizando nada'), {status: 409});
+    return (account.stopAnalysis(), {ok: true});
+  },
   'automation.run': (project, p) => ({run: automations.runIn(project, p.automation as string)}),
   'automation.stop': (_project, p) => (automations.stop(p.run as string), {ok: true}),
   // What a download would cost: read in that project (its scraper, the reels it has) before their first await.
