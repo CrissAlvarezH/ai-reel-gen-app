@@ -18,7 +18,7 @@ import {IMAGE_SOURCES, SOCIAL_SOURCES, platformFormat, type Format, type ImageSo
 
 import {CONFIG, GLOBAL_CONFIG, STYLES, VIDEOS, appConfig} from './workspace.ts';
 import {readJson, writeJson} from './platform.ts';
-import {cleanFormat} from './scaffold.ts';
+import {DEFAULT_PROFILE, mergeProfile, readProfile} from '../shared/docs/profile.ts';
 
 const PROFILE = () => path.join(CONFIG, 'profile.json');
 const VOICE = () => path.join(CONFIG, 'voice.json');
@@ -30,17 +30,7 @@ const CHROME = () => path.join(CONFIG, 'chrome.json');
 const orWorkspace = (file: string) => (fs.existsSync(file) ? file : path.join(GLOBAL_CONFIG, path.basename(file)));
 const videoVoiceFile = (slug: string) => path.join(VIDEOS, slug, 'voice.json');
 
-export const DEFAULT_PROFILE: Profile = {
-  name: '',
-  language: 'español',
-  platform: 'Instagram Reels',
-  audience: '',
-  duration: 60,
-  caption: 'Gancho en las dos primeras líneas, una lista corta con los puntos del video, una pregunta y una llamada a guardarlo, unos 12 hashtags, y una línea de créditos con autor y licencia de cada imagen que lo pida.',
-  notes: '',
-  format: platformFormat('Instagram Reels'),
-  style: null,
-};
+export {DEFAULT_PROFILE};
 
 export const DEFAULT_VOICE: Voice = {
   enabled: true,
@@ -69,39 +59,11 @@ const clean = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).f
 
 /* ───── Profile ───── */
 
-export function getProfile(): Profile {
-  const p = {...DEFAULT_PROFILE, ...readFields<Profile>(PROFILE())};
-  return {...p, format: formatFields(p.format) ?? platformFormat(p.platform), style: typeof p.style === 'string' && p.style ? p.style : null};
-}
-
-// The project's default style: null to go back to the workspace's; an id must be a style in styles/.
-function styleField(v: unknown): string | null | undefined {
-  if (v === undefined) return undefined;
-  if (v === null || v === '') return null;
-  if (typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,60}$/.test(v) && fs.existsSync(path.join(STYLES, v, 'style.json'))) return v;
-  throw Object.assign(new Error('ese estilo no existe'), {status: 400});
-}
-
-// A valid format, or undefined: the same check scripts/new-video.mjs makes when a video is created.
-const formatFields = cleanFormat;
+// The profile's rules are in shared/docs/profile.ts (the account's web uses the same ones); this is the file around them.
+export const getProfile = (): Profile => readProfile(readJson(PROFILE()));
 
 export function setProfile(input: unknown): Profile {
-  const i = (input ?? {}) as Record<string, unknown>;
-  const next = {
-    ...getProfile(),
-    ...clean({
-      name: str(i.name, 80),
-      language: str(i.language, 40),
-      platform: str(i.platform, 60),
-      audience: str(i.audience, 300),
-      duration: num(i.duration, 10, 600),
-      caption: str(i.caption),
-      notes: str(i.notes),
-      format: formatFields(i.format),
-      style: styleField(i.style),
-    }),
-  };
-  if (!next.language) next.language = DEFAULT_PROFILE.language;
+  const next = mergeProfile(readJson(PROFILE()), input, (id) => fs.existsSync(path.join(STYLES, id, 'style.json')));
   writeJson(PROFILE(), next);
   return next;
 }
