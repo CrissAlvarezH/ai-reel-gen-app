@@ -137,6 +137,14 @@ export const JOBS = {
       return {report: p.report};
     },
   },
+  // Biblioteca: deleting a video or carousel for good (the page asked for the word typed out). The web waits for it.
+  'reel.remove': {
+    ask: true,
+    params: (p) => {
+      if (typeof p.slug !== 'string' || !SLUG.test(p.slug)) throw bad('ese video no existe');
+      return {slug: p.slug};
+    },
+  },
   // Investigación: what costs (searching) is asked for only after the page showed what it would cost (the estimate).
   // The rest runs in the background on his computer, which reports how it goes until it ends.
   'research.estimate': {ask: true, params: onResearch},

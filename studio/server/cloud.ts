@@ -14,7 +14,7 @@ import {readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
 import {KEYS, getKey, setKey} from './settings.ts';
 import type {ClaimedJob, JobStatus} from '../shared/docs/jobs.ts';
-import type {AutomationRun, CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, PublicationStatus, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
+import type {AutomationRun, CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, PublicationStatus, ReelSummary, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
 
 // REEL_STUDIO_CLOUD_URL wins over it, to develop against a local copy of the cloud.
 const DEFAULT_URL = 'https://ai-reel-gen.socialsannin.com';
@@ -787,3 +787,16 @@ export function announceProjects() {
 }
 
 export const validCloudId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
+
+/* ───── The Biblioteca on the web (server/library-report.ts) ───── */
+
+// Each project here linked to this account, with its id there.
+export const linkedHere = () =>
+  signedIn()
+    ? locals().flatMap((p) => {
+        const l = activeLink(p.dir);
+        return l?.cloudId ? [{project: p.id, cloudId: l.cloudId}] : [];
+      })
+    : [];
+// ignored: this computer isn't the project's (the account keeps its computer's library only).
+export const reportLibrary = (cloudId: string, reels: ReelSummary[]) => call<{ok: true; ignored?: boolean}>('/api/motor/library', {body: {projectId: cloudId, reels}, timeout: 30_000, routeIsNew: true});

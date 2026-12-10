@@ -12,6 +12,8 @@ import * as factAudit from './fact-audit.ts';
 import * as cloud from './cloud.ts';
 import * as insp from './inspiration.ts';
 import * as research from './research.ts';
+import * as library from './library-report.ts';
+import {removeReel} from './remove-reel.ts';
 import * as syncQueue from './sync-queue.ts';
 import {PROJECT, ROOT, openProject, projectDir, withProject} from './workspace.ts';
 import {cleanJob, type ClaimedJob, type JobType} from '../shared/docs/jobs.ts';
@@ -147,6 +149,11 @@ const HANDLERS: Record<JobType, Handler> = {
   'audit.run': (project, p, job) => {
     withProject(project, () => factAudit.start(p.slugs));
     return follow(job, auditing(project), () => withProject(project, () => factAudit.stopIn(project)));
+  },
+  'reel.remove': async (project, p) => {
+    withProject(project, () => removeReel(p.slug as string));
+    await library.reportNow(project);
+    return {ok: true};
   },
   'audit.stop': (project, p) => (withProject(project, () => factAudit.stop(p.report as string)), {ok: true}),
   'account.fetch': (project, p, job) => accountWork('descargando tus reels', {job: {limit: p.limit, started: Date.now()}}, () => account.refreshProject(project, p.limit))(job),
