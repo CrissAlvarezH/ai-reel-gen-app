@@ -43,6 +43,7 @@ import * as publish from './publish.ts';
 import {coalescer, watchTree, type TreeWatcher, type TreeWatchOptions} from './tree-watch.ts';
 import {MOTOR, MOTOR_TIMING, every} from './motor.ts';
 import * as motorJobs from './motor-jobs.ts';
+import * as gate from './gate.ts';
 import * as library from './library-report.ts';
 import {removeReel} from './remove-reel.ts';
 import * as edits from './reel-edits.ts';
@@ -888,6 +889,8 @@ for (const a of AGENTS)
     console.log(s.installed ? `${s.label} ${s.version ?? ''} → ${s.path}${s.loggedIn ? '' : ' (sin sesión)'}${used}` : `${used ? '⚠ ' : ''}${s.error}${used}`);
   });
 
+// A job's container calls this API only through its gate (server/gate.ts), on its project alone.
+gate.useApp(app);
 // The agents' tools call this server (tools/social.py): they inherit its address.
 process.env.REEL_STUDIO_URL = `http://${HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST}:${PORT}`;
 if (MOTOR) syncQueue.timing.groupWait = MOTOR_TIMING.groupWait;

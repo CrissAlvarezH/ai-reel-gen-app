@@ -12,7 +12,7 @@ import {GROUP, IS_MAC, IS_WIN, killTree, needsShell} from './platform.ts';
 import {appConfig, setAppConfig, ROOT} from './workspace.ts';
 import {killServer, startServer} from './opencode-server.ts';
 import type {OpenCodeTurn} from './opencode-turn.ts';
-import {agentEnv, isolating, jobEnv, jobModel, meterClaude, spawnIsolated} from './isolation.ts';
+import {agentEnv, isolating, jobEnv, jobModel, meterClaude, meteredByGate, spawnIsolated} from './isolation.ts';
 import {CLAUDE_MODELS} from '../shared/docs/models.ts';
 
 // What a turn's output means, whatever CLI produced it.
@@ -320,7 +320,7 @@ export const claude: AgentCli = {
     if (effort) args.push('--effort', effort);
     // Isolated (the central motor), the turn runs in its job's container, with the claude of the image.
     const proc = isolating() ? spawnIsolated('agent', 'claude', args, {cwd, env, claude: true}) : start(claudePath ?? 'claude', args, {cwd, env: agentEnv(env)});
-    meterClaude(proc.stdout);
+    if (!meteredByGate.has(proc)) meterClaude(proc.stdout); // through its gate, the gate meters its tokens
     if (asks) {
       proc.stdin.on('error', () => {}); // an answer to a turn that just ended
       proc.stdin.write(`${JSON.stringify({type: 'user', message: {role: 'user', content: prompt}})}\n`);
