@@ -5,7 +5,7 @@ import http from 'node:http';
 
 export type FakeEntry = {path: string; rev: number; sha256: string | null; size: number; mtime: number; deleted: boolean; storage: 'doc' | 'blob'; content?: string};
 export type FakeConflict = {id: string; path: string; status: string; winnerDevice: string; winnerMtime: number; loserDevice: string; loserMtime: number; loserDeleted: boolean; loserStorage: 'doc' | 'blob'; loserSha256: string | null; loserContent?: string; createdAt: string};
-export type FakeProject = {id: string; slug: string; name: string; localCreated: number | null; kind: 'channel' | 'shared'; rev: number; entries: Map<string, FakeEntry>; primaryDeviceId: string | null; conflicts: FakeConflict[]; deleted?: boolean};
+export type FakeProject = {id: string; slug: string; name: string; localCreated: number | null; kind: 'channel' | 'shared'; rev: number; entries: Map<string, FakeEntry>; primaryDeviceId: string | null; conflicts: FakeConflict[]; deleted?: boolean; origin?: 'app' | 'web'};
 
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const DOCS = /^(config\/(profile|voice|audience|images|social|account|chat|checks)\.json|ideas\.json|automations\.json|fact-audit\.json|sources\/(sources|items)\.json)$/;
@@ -38,7 +38,7 @@ export function fakeCloud() {
     projects.set(id, p);
     return p;
   };
-  const view = (p: FakeProject) => ({id: p.id, slug: p.slug, name: p.name, localCreated: p.localCreated, instagram: null, instagramSetAt: null, createdAt: '2026-01-01', updatedAt: '2026-01-01', sync: stateOf(p)});
+  const view = (p: FakeProject) => ({id: p.id, slug: p.slug, name: p.name, localCreated: p.localCreated, instagram: null, instagramSetAt: null, createdAt: '2026-01-01', updatedAt: '2026-01-01', sync: stateOf(p), origin: p.origin ?? 'app'});
   function stateOf(p: FakeProject) {
     const live = [...p.entries.values()].filter((e) => !e.deleted);
     const docBytes = live.filter((e) => e.storage === 'doc').reduce((n, e) => n + e.size, 0);

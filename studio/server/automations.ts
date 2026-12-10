@@ -15,8 +15,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn, type ChildProcess} from 'node:child_process';
 import {cronMatches, nextRun} from '../shared/cron.ts';
-import {ALL_EXTERNAL, MAX_ACCOUNT_REELS} from '../shared/types.ts';
-import type {Automation, AutomationInput, AutomationRun, AutomationRunState, AutomationRunStep, AutomationStep, AutomationsView} from '../shared/types.ts';
+import {ALL_EXTERNAL} from '../shared/types.ts';
+import type {Automation, AutomationRun, AutomationRunState, AutomationRunStep, AutomationStep, AutomationsView} from '../shared/types.ts';
+import * as doc from '../shared/docs/automations.ts';
+import type {Store} from '../shared/docs/automations.ts';
 import * as account from './account.ts';
 import * as memory from './automation-memory.ts';
 import {AGENTS, AgentStartError, agentCli} from './agent.ts';
@@ -28,21 +30,12 @@ import {httpError} from './reels.ts';
 import {PROJECT, ROOT, VIDEOS, listProjects, onChange as onWorkspaceChange, projectDir, rel, resource, withProject} from './workspace.ts';
 import {runsElsewhere} from './cloud.ts';
 
-type Store = {automations: Automation[]; runs: AutomationRun[]};
 const KEEP_RUNS = 50;
-const MAX_PROMPT = 20_000;
 
-const newId = () => crypto.randomBytes(4).toString('hex');
-const fileOf = (project: string) => path.join(projectDir(project), 'automations.json');
-// A file that's there but can't be read (edited by hand, cut) stops here, so the next change doesn't write an empty list
-// over his automations and their history.
-function read(file: string): Store {
-  if (!fs.existsSync(file)) return {automations: [], runs: []};
-  const s = readJson<Partial<Store>>(file);
-  if (!s || typeof s !== 'object' || Array.isArray(s) || (s.automations !== undefined && !Array.isArray(s.automations)) || (s.runs !== undefined && !Array.isArray(s.runs)))
-    throw httpError(500, `no se puede leer ${rel(file)}: arréglalo o bórralo`);
-  return {automations: [], runs: [], ...s};
-}
+const newId = doc.newId;
+const fileOf = (project: string) => path.join(projectDir(project), doc.AUTOMATIONS_PATH);
+// The rules (shared/docs/automations.ts) on the file; one that can't be read stops there.
+const read = (file: string): Store => doc.readStore(fs.existsSync(file) ? (readJson(file) ?? null) : undefined, rel(file));
 
 // The runs going on. file: pinned when it started, since the workspace may change before its last event arrives.
 // chat: the conversation of the step going on, if it has one. work: stops a step that processes reels. stopped: asked to stop.
@@ -89,62 +82,18 @@ export function view(): AutomationsView {
   };
 }
 
-// An agent step's own CLI, model and effort: ones that CLI offers ('' = its default). None: the one in Ajustes.
-function agentChoice(st: Record<string, unknown>): {agent?: string; model?: string; effort?: string} {
-  if (st.agent === undefined || st.agent === null) return {};
-  const cli = AGENTS.find((x) => x.id === st.agent);
-  if (!cli) throw httpError(400, 'ese agente no existe');
-  const models = cli.models();
-  const model = typeof st.model === 'string' ? st.model : '';
-  const m = models.find((x) => x.id === model);
-  if (!m && !(model === '' && !models.length)) throw httpError(400, `${cli.label} no tiene el modelo «${model}»`);
-  const effort = typeof st.effort === 'string' ? st.effort : '';
-  if (effort && !m?.efforts.includes(effort)) throw httpError(400, `ese modelo de ${cli.label} no tiene el esfuerzo «${effort}»`);
-  return {agent: cli.id, model, effort};
-}
-
-// prior: the steps it had. A reel it already points to stays valid even if it's gone, or a broken flow couldn't be turned off.
-function cleanStep(raw: unknown, prior: AutomationStep[]): AutomationStep {
-  const st = (raw ?? {}) as Record<string, unknown>;
-  if (st.type === 'post') return prior.find((p) => p.type === 'post' && p.code === st.code) ?? {type: 'post', ...account.ownReelRef(st.code)};
-  if (st.type === 'agent') {
-    const prompt = typeof st.prompt === 'string' ? st.prompt.trim() : '';
-    if (!prompt || prompt.length > MAX_PROMPT) throw httpError(400, `cada paso de agente necesita un prompt de hasta ${MAX_PROMPT} caracteres`);
-    return {type: 'agent', prompt, ...agentChoice(st)};
-  }
-  if (st.type === 'sources') {
-    // Sources it already had stay, even if they're gone: the run says so, and the switch can still turn it off.
-    const had = new Set(prior.flatMap((p) => (p.type === 'sources' ? p.sources : [])));
-    const ids = Array.isArray(st.sources) ? [...new Set(st.sources.filter((x): x is string => typeof x === 'string'))] : [];
-    const known = new Set(sources.view(PROJECT).sources.map((x) => x.id));
-    if (ids.some((id) => !had.has(id) && !known.has(id))) throw httpError(400, 'esa fuente ya no existe: elígela otra vez');
-    return {type: 'sources', sources: ids, ...agentChoice(st)};
-  }
-  if (st.type === 'account') {
-    const limit = Number(st.limit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_ACCOUNT_REELS) throw httpError(400, `el paso de Mi cuenta descarga de 1 a ${MAX_ACCOUNT_REELS} reels`);
-    return {type: 'account', limit};
-  }
-  if (st.type === 'external') {
-    const limit = Number(st.limit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_ACCOUNT_REELS) throw httpError(400, `el paso de cuenta externa descarga de 1 a ${MAX_ACCOUNT_REELS} reels`);
-    // One it already had stays, even if the account has left Inspiración: the run says so, and the switch can still turn it off.
-    if (st.username === ALL_EXTERNAL) return {type: 'external', username: ALL_EXTERNAL, limit};
-    if (!prior.some((p) => p.type === 'external' && p.username === st.username) && !insp.isFollowed(st.username)) throw httpError(400, 'elige una cuenta escaneada en Inspiración');
-    return {type: 'external', username: st.username as string, limit};
-  }
-  throw httpError(400, 'ese tipo de paso no existe');
-}
-
-function clean(input: unknown, prior: AutomationStep[] = []): AutomationInput {
-  const i = (input ?? {}) as Record<string, unknown>;
-  const name = typeof i.name === 'string' ? i.name.trim() : '';
-  if (!name || name.length > 80) throw httpError(400, 'ponle un nombre de hasta 80 caracteres');
-  const cron = typeof i.cron === 'string' ? i.cron.trim().replace(/\s+/g, ' ') : '';
-  if (!nextRun(cron)) throw httpError(400, 'esa expresión cron no es válida o nunca ocurre');
-  if (!Array.isArray(i.steps) || !i.steps.length) throw httpError(400, 'añade al menos un paso');
-  return {name, cron, enabled: i.enabled !== false, steps: i.steps.map((st) => cleanStep(st, prior))};
-}
+// What a step is checked against here: this computer's agent CLIs, the project's sources, Inspiración and Mi cuenta.
+// Getters: each is read only when a step asks for it.
+const context = (): doc.StepContext => ({
+  get agents() {
+    return AGENTS.map((cli) => ({id: cli.id, label: cli.label, models: cli.models()}));
+  },
+  get sources() {
+    return new Set(sources.view(PROJECT).sources.map((x) => x.id));
+  },
+  isFollowed: insp.isFollowed,
+  ownReel: account.ownReelRef,
+});
 
 function change(fn: (s: Store) => void) {
   const file = fileOf(PROJECT);
@@ -154,28 +103,15 @@ function change(fn: (s: Store) => void) {
   notify();
   return view();
 }
-const found = (s: Store, id: string) => {
-  const a = s.automations.find((x) => x.id === id);
-  if (!a) throw httpError(404, 'esa automatización no existe');
-  return a;
-};
+const found = doc.find;
 const isRunning = (id: string) => [...active.values()].some((a) => a.automation === id);
 
-export const add = (input: unknown) => {
-  const fields = clean(input);
-  return change((s) => void s.automations.push({id: newId(), created: Date.now(), ...fields}));
-};
+export const add = (input: unknown) => change((s) => void doc.add(s, input, context()));
 // A run going on keeps the steps it started with.
-export const edit = (id: string, input: unknown) => {
-  const fields = clean(input, found(read(fileOf(PROJECT)), id).steps);
-  return change((s) => void Object.assign(found(s, id), fields));
-};
+export const edit = (id: string, input: unknown) => change((s) => void doc.edit(s, id, input, context()));
 export const remove = (id: string) => {
   if (isRunning(id)) throw httpError(409, 'está en marcha: detenla antes de borrarla');
-  const v = change((s) => {
-    found(s, id);
-    s.automations = s.automations.filter((a) => a.id !== id);
-  });
+  const v = change((s) => doc.remove(s, id));
   memory.clear(PROJECT, id);
   return v;
 };

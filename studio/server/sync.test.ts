@@ -830,6 +830,28 @@ test('a project brought over knows another computer runs its automations', async
   assert.equal(cloud.runsElsewhere(path.join(root, 'projects/con-principal')), true);
 });
 
+test('the motor brings the projects made on the web by itself, once, and takes their automations', async () => {
+  const made = fake.addProject(randomUUID(), 'hecho-en-la-web', 'Hecho en la web');
+  made.origin = 'web';
+  made.entries = new Map(cp.entries);
+  made.rev = cp.rev;
+  const fromApp = fake.addProject(randomUUID(), 'de-otro-equipo', 'De otro equipo');
+  const taken = fake.addProject(randomUUID(), 'ya-tomado', 'Ya tomado');
+  taken.origin = 'web';
+  taken.primaryDeviceId = 'el-otro-equipo';
+  await queue.adoptWebProjects();
+  await until(() => fs.existsSync(projectFile('hecho-en-la-web')));
+  await until(() => !queue.partial(made.id));
+  assert.equal(made.primaryDeviceId, cloud.deviceId(), 'its automations run here');
+  assert.equal(fs.existsSync(projectFile('de-otro-equipo')), false, 'one made on a computer waits to be asked for');
+  assert.equal(fs.existsSync(projectFile('ya-tomado')), false, 'one another computer runs stays there');
+  assert.ok(fromApp && taken);
+  // Deleted here: it doesn't come back.
+  fs.rmSync(path.join(root, 'projects/hecho-en-la-web'), {recursive: true});
+  assert.deepEqual(await queue.adoptWebProjects(), []);
+  assert.equal(fs.existsSync(projectFile('hecho-en-la-web')), false);
+});
+
 test('changes in a video an agent is working on stay as pending, not as synced', async () => {
   write(A, 'videos/v/a.txt', 'x');
   queue.runNow(idA, {scope: 'full'});

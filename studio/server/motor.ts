@@ -9,4 +9,22 @@ export const MOTOR_TIMING = {
   groupWait: 5_000,
   // How often it asks the account what changed.
   pullEvery: 10_000,
+  // How often it looks for projects made on the web and keys changed there.
+  accountEvery: 60_000,
 };
+
+// Runs fn now and every `every` ms, one at a time.
+export function every(ms: number, fn: () => Promise<unknown>) {
+  let busy = false;
+  const tick = () => {
+    if (busy) return;
+    busy = true;
+    void fn()
+      .catch((e) => console.warn('[motor]', (e as Error).message))
+      .finally(() => {
+        busy = false;
+      });
+  };
+  tick();
+  setInterval(tick, ms).unref();
+}

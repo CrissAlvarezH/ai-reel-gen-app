@@ -8,6 +8,7 @@ import * as ideas from '../shared/docs/ideas.ts';
 import {mergeAudience, readAudience} from '../shared/docs/audience.ts';
 import {cleanFormat, mergeProfile, readProfile} from '../shared/docs/profile.ts';
 import * as sources from '../shared/docs/sources.ts';
+import * as automations from '../shared/docs/automations.ts';
 import {mergeImages, mergeVoice, readImages, readSocial, readVoice, socialDoc} from '../shared/docs/settings.ts';
 
 test('cleanFormat is the same check as scripts/new-video.mjs', async () => {
@@ -80,4 +81,40 @@ test('sources: the table searches the text too when it can read it', () => {
   const {markdown} = sources.editItem(items, 'i1', {state: 'used', tags: 'IA, ia, Nube'});
   assert.deepEqual([items[0].state, items[0].tags, markdown], ['used', ['ia', 'nube'], null]);
   assert.throws(() => sources.editItem(items, 'i1', {state: 'otro'}), /estado no válido/);
+});
+
+test('automations: a broken document stops a change; steps are checked against where the rules run', () => {
+  assert.deepEqual(automations.readStore(undefined), {automations: [], runs: []});
+  assert.deepEqual(automations.readStore({automations: []}).runs, [], 'the synced document has no runs');
+  assert.throws(() => automations.readStore({automations: 'x'}), {status: 500});
+  const ctx: automations.StepContext = {
+    agents: [{id: 'claude', label: 'Claude', models: [{id: 'opus', efforts: ['high']}]}],
+    sources: new Set(['s1']),
+    isFollowed: (u) => u === 'ana',
+    ownReel: (code) => {
+      if (code !== 'ABC') throw Object.assign(new Error('ese reel no está en Mi cuenta: elige otro'), {status: 400});
+      return {code: 'ABC', label: 'Mi reel'};
+    },
+  };
+  const s = automations.readStore(undefined);
+  const steps = [{type: 'agent', prompt: ' haz algo ', agent: 'claude', model: 'opus', effort: 'high'}, {type: 'sources', sources: ['s1']}, {type: 'post', code: 'ABC'}, {type: 'external', username: 'ana', limit: 5}];
+  const a = automations.add(s, {name: ' Diaria ', cron: '0  9 * * *', steps}, ctx, 1);
+  assert.deepEqual({name: a.name, cron: a.cron, enabled: a.enabled, created: a.created}, {name: 'Diaria', cron: '0 9 * * *', enabled: true, created: 1});
+  assert.deepEqual(a.steps[0], {type: 'agent', prompt: 'haz algo', agent: 'claude', model: 'opus', effort: 'high'});
+  assert.deepEqual(a.steps[2], {type: 'post', code: 'ABC', label: 'Mi reel'});
+  assert.throws(() => automations.add(s, {name: 'x', cron: '0 9 * * *', steps: [{type: 'agent', prompt: 'p', agent: 'claude', model: 'haiku'}]}, ctx), /no tiene el modelo/);
+  assert.throws(() => automations.add(s, {name: 'x', cron: '61 * * * *', steps}, ctx), /cron/);
+  assert.throws(() => automations.add(s, {name: 'x', cron: '0 9 * * *', steps: [{type: 'sources', sources: ['gone']}]}, ctx), /fuente/);
+  // What it already pointed to stays, even if it's gone now: a broken flow can still be turned off.
+  const gone = {...ctx, sources: new Set<string>(), isFollowed: () => false, ownReel: ctx.ownReel};
+  automations.edit(s, a.id, {name: 'Diaria', cron: '0 9 * * *', enabled: false, steps}, {...gone, ownReel: () => assert.fail('the reel it had is kept')});
+  assert.equal(s.automations[0].enabled, false);
+  // Where the agents aren't known (the web before his motor says), a well-formed choice is kept as it is.
+  automations.edit(s, a.id, {name: 'Diaria', cron: '0 9 * * *', steps: [{type: 'agent', prompt: 'p', agent: 'codex', model: 'gpt', effort: ''}]}, {...ctx, agents: null});
+  assert.equal((s.automations[0].steps[0] as {agent?: string}).agent, 'codex');
+  assert.throws(() => automations.edit(s, a.id, {name: 'D', cron: '0 9 * * *', steps: [{type: 'agent', prompt: 'p', agent: '../x'}]}, {...ctx, agents: null}), /agente/);
+  assert.deepEqual(automations.needs({steps: [{type: 'post'}, {type: 'agent'}]}), {sources: false, external: false, post: true, agents: true});
+  automations.remove(s, a.id);
+  assert.equal(s.automations.length, 0);
+  assert.throws(() => automations.remove(s, a.id), {status: 404});
 });
