@@ -17,6 +17,7 @@ import type {CarouselDetail, CarouselSlide, CarouselSlideEntry, CarouselVersion,
 import {readJson, writeJson} from './platform.ts';
 import {VIDEOS} from './workspace.ts';
 import {createdOf} from './created.ts';
+import {jobEnv} from './isolation.ts';
 import {SLIDE_ID, scriptOf, slidesOf} from '../shared/docs/audit.ts';
 import {pngSize, zip} from '../shared/docs/zip.ts';
 
@@ -283,7 +284,7 @@ export function render(slug: string, note: string, onDone: (r: {ok: boolean; ver
   const job = {log: ''};
   renders.set(slug, job);
   failed.delete(dir);
-  const p = spawn('bash', ['render.sh', note.slice(0, 200)], {cwd: dir, env: process.env});
+  const p = spawn('bash', ['render.sh', note.slice(0, 200)], {cwd: dir, env: jobEnv()});
   const add = (d: Buffer) => (job.log = (job.log + d).slice(-4000));
   p.stdout.on('data', add);
   p.stderr.on('data', add);

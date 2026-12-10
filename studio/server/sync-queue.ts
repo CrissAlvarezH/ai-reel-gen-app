@@ -12,7 +12,7 @@ import {download, docOnDisk, land, loadState, netCause, peekState, review, runCy
 import {readJson, writeJson} from './platform.ts';
 import {watchTree, type TreeWatcher} from './tree-watch.ts';
 import {httpError} from './reels.ts';
-import {ROOT, finishProject, isProjectId, lessonsSeed, listProjects, projectDir, seedPaths} from './workspace.ts';
+import {CENTRAL, ROOT, finishProject, isProjectId, lessonsSeed, listProjects, placeProject, projectDir, seedPaths, userRoot} from './workspace.ts';
 import type {ServerEvent, SyncActivity, SyncCause, SyncClone, SyncConflict, SyncDetail, SyncFailures, SyncGroupId, SyncJob, SyncJobStats, SyncOverview, SyncPreview, SyncProjectStatus, SyncQueue} from '../shared/types.ts';
 
 const HISTORY = 20;
@@ -274,8 +274,8 @@ async function execute(project: string, dir: string, job: SyncJob, signal: Abort
   };
   if (scope.kind !== 'group' || scope.group !== 'styles') await channel({...base, dir, channel: 'project', cloudId});
   if (out.confirm === null && active.has('styles') && (scope.kind === 'full' || (scope.kind === 'group' && scope.group === 'styles'))) {
-    const {project: shared} = await cloud.syncApi.shared();
-    await channel({...base, dir: ROOT, channel: 'shared', cloudId: shared.id, builtin: sharedSeeds(), seedSha: lessonsSha()});
+    const {project: shared} = await cloud.syncApi.shared(cloudId);
+    await channel({...base, dir: userRoot(project), channel: 'shared', cloudId: shared.id, builtin: sharedSeeds(), seedSha: lessonsSha()});
     if (out.confirm === null) {
       const st = loadState(dir, 'project', cloudId);
       saveState(dir, 'project', {...st, groupsAt: {...st.groupsAt, styles: Date.now()}});
@@ -474,8 +474,9 @@ export async function catchUp(project: string, rev: number, wait = 90_000, there
 const adoptedFile = () => path.join(ROOT, '.reel-studio', 'adopted.json');
 const adopted = () => new Set(readJson<string[]>(adoptedFile()) ?? []);
 let adopting = false;
+// The central motor doesn't: a project comes to it with its first job (bring).
 export async function adoptWebProjects() {
-  if (adopting || !ROOT || !cloud.signedIn()) return [];
+  if (CENTRAL || adopting || !ROOT || !cloud.signedIn()) return [];
   adopting = true;
   const brought: string[] = [];
   try {
@@ -561,7 +562,7 @@ async function statusOf(id: string): Promise<SyncProjectStatus> {
 }
 
 function partialClones(): SyncClone[] {
-  if (!ROOT) return [...clones.values()];
+  if (!ROOT || CENTRAL) return [...clones.values()];
   const out = new Map(clones);
   let names: string[] = [];
   try {
@@ -626,8 +627,13 @@ export async function preview(project: string): Promise<SyncPreview> {
   };
   const l = cloud.syncLink(dir);
   await add({dir, channel: 'project', cloudId: l?.cloudId ?? '', scope: {kind: 'full'}, active}, l?.cloudId ? loadState(dir, 'project', l.cloudId) : peekState(dir, 'project'));
-  if (active.has('styles') && ROOT) await add({dir: ROOT, channel: 'shared', cloudId: '', scope: {kind: 'full'}, active, builtin: sharedSeeds(), seedSha: lessonsSha()}, peekState(ROOT, 'shared'));
+  if (active.has('styles') && ROOT) await add({dir: userRoot(project), channel: 'shared', cloudId: '', scope: {kind: 'full'}, active, builtin: sharedSeeds(), seedSha: lessonsSha()}, peekState(userRoot(project), 'shared'));
   return out;
+}
+
+// Nothing of its sync going on or waiting: what it has here is all in the account.
+export function idle(project: string) {
+  return running?.project !== project && !readQueue(projectDir(project)).jobs.length && ![...pending.keys()].some((k) => k.includes(`:${project}:`));
 }
 
 export function queueOf(project: string) {
@@ -731,13 +737,13 @@ function normalise(c: Record<string, unknown>, channel: Channel): SyncConflict &
   };
 }
 
-const sharedOf = async () => (await cloud.syncApi.shared()).project.id;
+const sharedOf = async (cloudId: string) => (await cloud.syncApi.shared(cloudId)).project.id;
 
 async function openConflicts(project: string) {
   const {dir, cloudId} = linkedDir(project);
   const own = (await cloud.syncApi.conflicts(cloudId)).conflicts.map((c) => normalise(c, 'project'));
   if (!cloud.syncGroups(dir).has('styles')) return own;
-  const shared = await sharedOf().then((id) => cloud.syncApi.conflicts(id)).catch(() => ({conflicts: []}));
+  const shared = await sharedOf(cloudId).then((id) => cloud.syncApi.conflicts(id)).catch(() => ({conflicts: []}));
   return [...own, ...shared.conflicts.map((c) => normalise(c, 'shared'))];
 }
 
@@ -751,7 +757,7 @@ async function conflictCtx(project: string, id: string, channelIn: unknown) {
   const ctx: Context =
     channel === 'project'
       ? {dir, channel, cloudId, scope: {kind: 'full'}, active: new Set(GROUPS)}
-      : {dir: ROOT, channel, cloudId: await sharedOf(), scope: {kind: 'full'}, active: new Set(GROUPS), builtin: sharedSeeds()};
+      : {dir: userRoot(project), channel, cloudId: await sharedOf(cloudId), scope: {kind: 'full'}, active: new Set(GROUPS), builtin: sharedSeeds()};
   return {c, ctx, dir};
 }
 
@@ -817,10 +823,13 @@ function folderFor(cloudId: string, slug: string) {
 }
 
 export const partial = (cloudId: string) => clones.get(cloudId) ?? null;
+// How each clone under way ends: null when it's all here, else why not.
+const cloneEnds = new Map<string, Promise<string | null>>();
 
 // claim: this computer takes the project's automations if nobody has them yet (the motor bringing one made on the web).
-// onDone: once it's all here.
-export async function clone(cloudIdIn: unknown, {claim = false, onDone}: {claim?: boolean; onDone?: () => void} = {}) {
+// onDone: once it's all here. ownerId: whose it is, for the central motor, which keeps it in that user's folder under
+// the account's id (users/<ownerId>/projects/<cloudId>/).
+export async function clone(cloudIdIn: unknown, {claim = false, onDone, ownerId}: {claim?: boolean; onDone?: () => void; ownerId?: number} = {}) {
   if (!cloud.validCloudId(cloudIdIn)) throw httpError(400, 'ese proyecto de tu cuenta no es válido');
   const cloudId = cloudIdIn;
   if (!ROOT) throw httpError(409, 'aún no hay carpeta de trabajo');
@@ -828,23 +837,40 @@ export async function clone(cloudIdIn: unknown, {claim = false, onDone}: {claim?
   const going = clones.get(cloudId);
   if (going?.running) return going;
   if (listProjects().some((p) => cloud.linkOf(projectDir(p.id))?.cloudId === cloudId)) throw httpError(409, 'ese proyecto ya está en este equipo');
+  if (CENTRAL && !ownerId) throw httpError(400, 'falta de quién es el proyecto');
   const remote = await cloud.remoteProject(cloudId);
-  const folder = folderFor(cloudId, remote.slug);
-  const dir = path.join(ROOT, 'projects', folder);
-  await cloud.beginClone(dir, cloudId);
+  const folder = CENTRAL ? cloudId : folderFor(cloudId, remote.slug);
+  const dir = CENTRAL ? placeProject(folder, ownerId!) : path.join(ROOT, 'projects', folder);
+  await cloud.beginClone(dir, cloudId, ownerId);
   const entry: SyncClone = {cloudId, folder, running: true, done: 0, total: 0, error: null};
   clones.set(cloudId, entry);
-  const root = ROOT;
-  void bringOver(dir, root, cloudId, folder, remote.name, remote.localCreated ?? Date.now(), entry, claim)
-    .then(() => onDone?.())
+  const root = CENTRAL ? userRoot(folder) : ROOT;
+  const end = bringOver(dir, root, cloudId, folder, remote.name, remote.localCreated ?? Date.now(), entry, claim && !CENTRAL)
+    .then(() => (onDone?.(), null))
     .catch((e) => {
       entry.error = (e as Error).message;
       emit(folder, 'error');
+      return entry.error;
     })
     .finally(() => {
       entry.running = false;
+      cloneEnds.delete(cloudId);
     });
+  cloneEnds.set(cloudId, end);
   return entry;
+}
+
+// The central motor brings a project the first time a job of it comes (the cloud's docs/motor-central.md §3): the
+// whole of it, before the job runs. Its local id, or the error that kept it from coming.
+export async function bring(cloudId: string, ownerId: number) {
+  const here = () => listProjects().find((p) => cloud.linkOf(projectDir(p.id))?.cloudId === cloudId)?.id ?? null;
+  const had = here();
+  if (had) return had;
+  if (!cloneEnds.has(cloudId)) await clone(cloudId, {ownerId});
+  const error = await cloneEnds.get(cloudId);
+  const id = here();
+  if (!id) throw httpError(502, `no pude traer el proyecto de la cuenta${error ? `: ${error}` : ''}`);
+  return id;
 }
 
 async function bringOver(dir: string, root: string, cloudId: string, folder: string, name: string, created: number, entry: SyncClone, claim: boolean) {
@@ -862,7 +888,7 @@ async function bringOver(dir: string, root: string, cloudId: string, folder: str
     if (f) throw httpError(502, f.reason);
   };
   whole(await runCycle({dir, channel: 'project', cloudId, scope: {kind: 'full'}, active, onProgress}));
-  const {project: shared} = await cloud.syncApi.shared();
+  const {project: shared} = await cloud.syncApi.shared(cloudId);
   whole(await runCycle({dir: root, channel: 'shared', cloudId: shared.id, scope: {kind: 'full'}, active, builtin: sharedSeeds(), seedSha: lessonsSha(), onProgress}));
   // Only now does the app see it: complete, or not at all.
   finishProject(folder, name, created);

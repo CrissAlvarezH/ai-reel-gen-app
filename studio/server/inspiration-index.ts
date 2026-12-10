@@ -5,7 +5,7 @@
 // the reels whose files changed (by their modification times).
 import fs from 'node:fs';
 import path from 'node:path';
-import {PROJECT, ROOT, listProjects} from './workspace.ts';
+import {PROJECT, listProjects, projectDir} from './workspace.ts';
 import {readJson} from './platform.ts';
 import {register, read, dirs, mtime, median, norm, strs, json, row as toRow, words, since, durationWhere, type DB, type DURATIONS} from './db.ts';
 import type {InspirationProfile, ReelAnalysis, ReelTranscript} from '../shared/types.ts';
@@ -13,7 +13,7 @@ import type {InspirationProfile, ReelAnalysis, ReelTranscript} from '../shared/t
 const USER = /^[a-z0-9._]{1,30}$/;
 const CODE = /^[A-Za-z0-9_-]{5,40}$/;
 
-const DIR = (project: string) => path.join(ROOT, 'projects', project, 'inspiration');
+const DIR = (project: string) => path.join(projectDir(project), 'inspiration');
 
 // The schema, with what each column means (tools/studio_sql.py --schema shows it to the agent).
 const SCHEMA = `

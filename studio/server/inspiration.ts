@@ -29,6 +29,7 @@ import * as rules from '../shared/docs/inspiration.ts';
 import {BEAT_TAGS, MAX_ACCOUNT_REELS, MAX_ANALYSIS_SECONDS, SOCIAL_SOURCES} from '../shared/types.ts';
 import * as index from './inspiration-index.ts';
 import * as db from './db.ts';
+import {jobEnv} from './isolation.ts';
 import type {InspirationAccount, InspirationJob, InspirationList, InspirationProfile, InspirationReel, InspirationRef, InspirationStatus, ReelAnalysis, ReelTranscript, ServerEvent} from '../shared/types.ts';
 
 const ACTOR = 'apify~instagram-reel-scraper';
@@ -802,7 +803,7 @@ const processReel = (u: string, c: string, signal?: AbortSignal) => processDir(r
 // outlives: reset() doesn't kill it (an automation's: its signal does).
 export function processDir(d: string, signal?: AbortSignal, outlives = false) {
   return new Promise<void>((resolve, reject) => {
-    const p = spawn(venvPy(), [path.join(ROOT, 'tools', 'inspiration.py'), d], {cwd: ROOT, env: process.env, detached: GROUP});
+    const p = spawn(venvPy(), [path.join(ROOT, 'tools', 'inspiration.py'), d], {cwd: ROOT, env: jobEnv(), detached: GROUP});
     if (!outlives) procs.add(p);
     let err = '';
     const timer = setTimeout(() => killTree(p), 10 * 60_000);

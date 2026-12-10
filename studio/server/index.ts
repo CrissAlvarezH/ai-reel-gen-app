@@ -931,9 +931,11 @@ for (const a of AGENTS)
 process.env.REEL_STUDIO_URL = `http://${HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST}:${PORT}`;
 if (MOTOR) syncQueue.timing.groupWait = MOTOR_TIMING.groupWait;
 server.listen(PORT, HOST, () => {
-  console.log(MOTOR ? `Reel Studio (motor, sin interfaz) → http://${HOST}:${PORT}` : `Reel Studio → http://localhost:${PORT}`);
-  automations.startScheduler(() => send({type: 'automations'}));
-  factAudit.startScanner();
+  console.log(MOTOR ? `Reel Studio (motor${workspace.CENTRAL ? ' central' : ''}, sin interfaz) → http://${HOST}:${PORT}` : `Reel Studio → http://localhost:${PORT}`);
+  // The central motor runs only what the web asks of it, as jobs (each with its owner's keys): not the schedules or
+  // automatic audits of the projects it keeps.
+  if (!workspace.CENTRAL) automations.startScheduler(() => send({type: 'automations'}));
+  if (!workspace.CENTRAL) factAudit.startScanner();
   cloud.startPing();
   cloud.startHeartbeat(MOTOR, async () => ({agents: await chat.automationAgents()}));
   // What the web asks this computer to do (shared/docs/jobs.ts): with or without its window.

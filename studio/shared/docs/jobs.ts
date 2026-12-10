@@ -225,4 +225,9 @@ export function cleanJob(type: unknown, params: unknown): {type: JobType; params
 export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'canceled';
 // What the motor gets when it claims one. projectId: the account's id of the project it runs in; rev: that project's
 // revision then, which the motor brings first if it's behind (the job may be about something just made on the web).
-export type ClaimedJob = {id: string; projectId: string; type: JobType; params: Record<string, unknown>; rev?: number};
+// ownerId: whose project it is, only to the central motor (it keeps each user's projects in their own folder).
+export type ClaimedJob = {id: string; projectId: string; type: JobType; params: Record<string, unknown>; rev?: number; ownerId?: number};
+
+// The device id of the central motor (the cloud's docs/motor-central.md): the one motor that serves every project made
+// on the web, whatever its owner. It logs in with a motor credential, never as a user, and no user's computer may use it.
+export const CENTRAL_DEVICE = 'motor-central';

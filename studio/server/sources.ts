@@ -14,7 +14,7 @@ import * as doc from '../shared/docs/sources.ts';
 import {bad} from '../shared/docs/errors.ts';
 import {readJson, writeJson} from './platform.ts';
 import {getKey} from './settings.ts';
-import {PROJECT, ROOT, listProjects} from './workspace.ts';
+import {PROJECT, ROOT, listProjects, projectDir} from './workspace.ts';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -23,7 +23,7 @@ export const {sameUrl, linksOf} = doc;
 function dirOf(project?: string) {
   const id = project || PROJECT;
   if (!listProjects().some((p) => p.id === id)) throw bad(`no existe el proyecto «${id}»`, 404);
-  return path.join(ROOT, 'projects', id, 'sources');
+  return path.join(projectDir(id), 'sources');
 }
 const sourcesFile = (dir: string) => path.join(dir, 'sources.json');
 const itemsFile = (dir: string) => path.join(dir, 'items.json');

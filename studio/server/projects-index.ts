@@ -7,7 +7,7 @@
 // (the reel's caption and the video's caption.md or script): own_reels.video and videos.reel.
 import fs from 'node:fs';
 import path from 'node:path';
-import {ROOT, listProjects} from './workspace.ts';
+import {listProjects, projectDir} from './workspace.ts';
 import {readJson} from './platform.ts';
 import {CREATED, createdOf} from './created.ts';
 import {kindIn, manifestIn} from './carousel.ts';
@@ -172,7 +172,7 @@ function syncVideos(d: DB, ids: string[]) {
   const addBeat = d.prepare('INSERT INTO video_beats (project, slug, idx, tag, line) VALUES (?, ?, ?, ?, ?)');
   const oldReel = d.prepare('SELECT reel FROM videos WHERE project = ? AND slug = ?');
   for (const id of ids) {
-    const vids = path.join(ROOT, 'projects', id, 'videos');
+    const vids = path.join(projectDir(id), 'videos');
     for (const slug of dirs(vids, (n) => SLUG.test(n))) {
       const dir = path.join(vids, slug);
       const kind = kindIn(dir);
@@ -232,7 +232,7 @@ function syncAccounts(d: DB, ids: string[], configured: Map<string, string | nul
   const oldVideo = d.prepare('SELECT video FROM own_reels WHERE project = ? AND account = ? AND code = ?');
   const accounts: {project: string; a: AccountFile | null; username: string; reels: number}[] = [];
   for (const id of ids) {
-    const accs = path.join(ROOT, 'projects', id, 'account');
+    const accs = path.join(projectDir(id), 'account');
     for (const u of dirs(accs, (n) => USER.test(n))) {
       const dir = path.join(accs, u);
       let count = 0;
@@ -358,11 +358,11 @@ function sync(d: DB) {
   const ids = projects.map((p) => p.id);
   const configured = new Map(
     ids.map((id) => {
-      const u = readJson<{username?: unknown}>(path.join(ROOT, 'projects', id, 'config', 'account.json'))?.username;
+      const u = readJson<{username?: unknown}>(path.join(projectDir(id), 'config', 'account.json'))?.username;
       return [id, typeof u === 'string' && USER.test(u) ? u : null] as const;
     }),
   );
-  const accountFiles = ids.flatMap((id) => dirs(path.join(ROOT, 'projects', id, 'account')).map((u) => `${id}/${u}:${mtime(path.join(ROOT, 'projects', id, 'account', u, 'account.json'))}`));
+  const accountFiles = ids.flatMap((id) => dirs(path.join(projectDir(id), 'account')).map((u) => `${id}/${u}:${mtime(path.join(projectDir(id), 'account', u, 'account.json'))}`));
   const sig = JSON.stringify([projects.map((p) => [p.id, p.name, p.created, p.current, p.videos]), [...configured], accountFiles]);
   const fresh = last?.d !== d || last.sig !== sig;
   if (fresh) {

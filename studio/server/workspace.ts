@@ -17,6 +17,12 @@
 // open last.
 // Which project is open is this machine's choice (the app's config, per workspace).
 //
+// The central motor (CENTRAL, the cloud's docs/motor-central.md §3) serves every user of the web from one workspace:
+// each user's projects are in users/<userId>/projects/<projectId>/ (the account's id as the folder), and their own
+// styles and formats in users/<userId>/; what comes with the app (template, tools, skills, .venv, the built-in styles)
+// stays at the root for all of them. Its disk is a cache of the account: a project comes with its first job and goes
+// after KEEP_DAYS without one.
+//
 // The paths below are live bindings: setWorkspace() and openProject() repoint them and every module that
 // imports them sees the new folder. No imports from the other server modules (they import this one).
 import fs from 'node:fs';
@@ -40,6 +46,21 @@ function configDir() {
 }
 export const CONFIG_DIR = configDir();
 const APP_CONFIG = path.join(CONFIG_DIR, 'config.json');
+
+// The central motor's settings: REEL_STUDIO_MOTOR_TOKEN (the motor credential the account made with
+// scripts/motor-credential.ts) and REEL_STUDIO_MOTOR_KEEP_DAYS, or the same in CONFIG_DIR/motor.json ({token, keepDays}).
+// With a token, the motor (REEL_STUDIO_MOTOR=1) is the central one; the app with its window never is.
+type MotorConfig = {token?: string; keepDays?: number};
+const motorConfig = (): MotorConfig => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, 'motor.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+};
+export const MOTOR_TOKEN = (process.env.REEL_STUDIO_MOTOR_TOKEN || motorConfig().token || '').trim();
+export const CENTRAL = process.env.REEL_STUDIO_MOTOR === '1' && !!MOTOR_TOKEN;
+export const KEEP_DAYS = Math.max(1, Number(process.env.REEL_STUDIO_MOTOR_KEEP_DAYS || motorConfig().keepDays) || 14);
 
 export let ROOT = ''; // '' until there is a workspace
 export let STYLES = '';
@@ -85,17 +106,19 @@ function apply(dir: string) {
   FORMATS = path.join(dir, 'formats');
   GLOBAL_CONFIG = path.join(dir, 'config');
   ENV = path.join(dir, '.env');
-  migrate(dir);
+  owners.clear();
+  if (!CENTRAL) migrate(dir);
   const saved = readConfig().projects?.[dir];
   const ids = projectIds(dir);
   const open = saved && ids.includes(saved) ? saved : ids[0];
-  migrateInspiration(dir, open);
-  applyProject(open);
+  if (!CENTRAL) migrateInspiration(dir, open);
+  applyProject(open ?? '');
 }
 
+// The central motor with no project on its disk yet has none open: the bindings point at an empty folder of its own.
 function applyProject(id: string) {
   PROJECT = id;
-  PROJECT_DIR = path.join(ROOT, 'projects', id);
+  PROJECT_DIR = id ? projectDir(id) : path.join(ROOT, '.reel-studio', 'sin-proyecto');
   VIDEOS = path.join(PROJECT_DIR, 'videos');
   CONFIG = path.join(PROJECT_DIR, 'config');
   DATA = path.join(PROJECT_DIR, '.reel-studio', 'chats');
@@ -109,7 +132,41 @@ const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
 type ProjectFile = {name: string; created: number};
 export type {Project as ProjectInfo} from '../shared/types.ts';
 import type {Project as ProjectInfo, ProjectContents} from '../shared/types.ts';
-const projectFile = (root: string, id: string) => path.join(root, 'projects', id, 'project.json');
+
+// The central motor: whose each project is (its id → the user's id), from users/<userId>/projects/<id>/ on disk, and
+// for one about to come, from its job (placeProject).
+const owners = new Map<string, number>();
+const USER_ID = /^[1-9][0-9]{0,15}$/;
+const scanOwners = (root: string) => {
+  let users: string[] = [];
+  try {
+    users = fs.readdirSync(path.join(root, 'users')).filter((n) => USER_ID.test(n));
+  } catch {
+    /* none yet */
+  }
+  for (const u of users) {
+    try {
+      for (const id of fs.readdirSync(path.join(root, 'users', u, 'projects'))) if (PROJECT_ID.test(id)) owners.set(id, Number(u));
+    } catch {
+      /* a user with no projects left */
+    }
+  }
+};
+const dirOf = (root: string, id: string) => (CENTRAL ? path.join(root, 'users', String(owners.get(id) ?? 0), 'projects', id) : path.join(root, 'projects', id));
+// The folder of the user a project belongs to (the central motor), where that user's own styles and formats go; the
+// workspace's root otherwise.
+export const ownerOf = (id: string) => (CENTRAL ? (owners.get(id) ?? null) : null);
+export const userRoot = (id: string) => (CENTRAL && owners.has(id) ? path.join(ROOT, 'users', String(owners.get(id))) : ROOT);
+// Before a project comes to the central motor: it goes in its owner's folder.
+export function placeProject(id: string, userId: number) {
+  if (!CENTRAL || !PROJECT_ID.test(id) || !Number.isSafeInteger(userId) || userId < 1) throw bad('proyecto no encontrado', 404);
+  const had = owners.get(id);
+  if (had !== undefined && had !== userId) throw bad('ese proyecto ya está aquí con otro dueño', 409);
+  owners.set(id, userId);
+  return dirOf(ROOT, id);
+}
+
+const projectFile = (root: string, id: string) => path.join(dirOf(root, id), 'project.json');
 const readProject = (root: string, id: string): ProjectFile | null => {
   try {
     const j = JSON.parse(fs.readFileSync(projectFile(root, id), 'utf8'));
@@ -122,14 +179,18 @@ const writeProject = (root: string, id: string, p: ProjectFile) => {
   fs.mkdirSync(path.dirname(projectFile(root, id)), {recursive: true});
   fs.writeFileSync(projectFile(root, id), JSON.stringify(p, null, 2) + '\n');
 };
-// Its projects, oldest first.
+// Its projects, oldest first (the central motor's: every user's).
 function projectIds(root: string) {
   let ids: string[] = [];
-  try {
-    ids = fs.readdirSync(path.join(root, 'projects')).filter((n) => PROJECT_ID.test(n) && readProject(root, n));
-  } catch {
-    /* none yet */
-  }
+  if (CENTRAL) {
+    scanOwners(root);
+    ids = [...owners.keys()].filter((n) => readProject(root, n));
+  } else
+    try {
+      ids = fs.readdirSync(path.join(root, 'projects')).filter((n) => PROJECT_ID.test(n) && readProject(root, n));
+    } catch {
+      /* none yet */
+    }
   return ids.sort((a, b) => readProject(root, a)!.created - readProject(root, b)!.created || a.localeCompare(b));
 }
 
@@ -179,7 +240,7 @@ function migrateInspiration(root: string, id: string) {
 
 const videoCount = (root: string, id: string) => {
   try {
-    return fs.readdirSync(path.join(root, 'projects', id, 'videos')).filter((n) => !n.startsWith('.') && !n.startsWith('_')).length;
+    return fs.readdirSync(path.join(dirOf(root, id), 'videos')).filter((n) => !n.startsWith('.') && !n.startsWith('_')).length;
   } catch {
     return 0;
   }
@@ -200,7 +261,7 @@ const AVATAR_TYPES: Record<string, string> = {'image/png': 'png', 'image/jpeg': 
 export function projectAvatar(id: string) {
   if (!ROOT || !PROJECT_ID.test(id)) return null;
   for (const ext of Object.values(AVATAR_TYPES)) {
-    const p = path.join(ROOT, 'projects', id, `avatar.${ext}`);
+    const p = path.join(projectDir(id), `avatar.${ext}`);
     if (fs.existsSync(p)) return p;
   }
   return null;
@@ -211,7 +272,7 @@ export function setProjectAvatar(id: string, data: Buffer, type: string) {
   if (!ext) throw bad('usa una imagen PNG, JPG o WebP');
   if (!data.length) throw bad('la imagen está vacía');
   removeProjectAvatar(id);
-  fs.writeFileSync(path.join(ROOT, 'projects', id, `avatar.${ext}`), data);
+  fs.writeFileSync(path.join(projectDir(id), `avatar.${ext}`), data);
   return listProjects();
 }
 export function removeProjectAvatar(id: string) {
@@ -272,7 +333,7 @@ export function renameProject(id: string, nameIn: unknown) {
   return listProjects();
 }
 
-export const projectDir = (id: string) => path.join(ROOT, 'projects', id);
+export const projectDir = (id: string) => dirOf(ROOT, id);
 const subdirs = (dir: string) => {
   try {
     return fs.readdirSync(dir, {withFileTypes: true}).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
@@ -330,6 +391,22 @@ export function deleteProject(id: string, nameIn: unknown) {
   if (id === PROJECT) openProject(projectIds(ROOT).find((x) => x !== id)!);
   fs.rmSync(projectDir(id), {recursive: true, force: true, maxRetries: 3});
   return listProjects();
+}
+
+// The central motor lets go of a project it hasn't worked on in a while: the account has all of it (S3 is the source of
+// truth), and its next job brings it again. Its owner's folder goes too once it holds no project.
+export function evictProject(id: string) {
+  if (!CENTRAL || !owners.has(id)) throw bad('proyecto no encontrado', 404);
+  const dir = projectDir(id);
+  const user = path.dirname(path.dirname(dir));
+  if (id === PROJECT) applyProject(projectIds(ROOT).find((x) => x !== id) ?? '');
+  fs.rmSync(dir, {recursive: true, force: true, maxRetries: 3});
+  owners.delete(id);
+  try {
+    if (!fs.readdirSync(path.join(user, 'projects')).length) fs.rmSync(path.join(user, 'projects'), {recursive: true, force: true});
+  } catch {
+    /* already gone */
+  }
 }
 
 // A folder a download filled in: writing this last is what makes it a project the app can see.
