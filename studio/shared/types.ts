@@ -882,7 +882,7 @@ export type FactAuditView = {settings: FactAuditSettings; agent: string; models:
 
 /* ───── Sync (server/sync.ts, server/sync-queue.ts) ───── */
 
-export type SyncGroupId = 'videos' | 'ideas' | 'settings' | 'sources' | 'reels' | 'automations' | 'audit' | 'styles';
+export type SyncGroupId = 'videos' | 'ideas' | 'settings' | 'sources' | 'reels' | 'research' | 'automations' | 'audit' | 'styles';
 // What a project's sync is doing right now, for the socket.
 export type SyncActivity = 'idle' | 'running' | 'cloning' | 'done' | 'error' | 'confirm' | 'waiting';
 export type SyncGroupSize = {docBytes: number; fileBytes: number; docs: number; files: number};

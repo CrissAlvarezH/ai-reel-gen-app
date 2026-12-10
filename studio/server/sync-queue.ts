@@ -305,7 +305,8 @@ async function refreshRemote(dir: string, cloudId: string, claim: boolean) {
 // The pages that show what just landed. No {type: 'workspace'}: that one reloads the whole page.
 function announce(project: string, paths: string[]) {
   send({type: 'synced', project, paths});
-  if (paths.includes('automations.json')) send({type: 'automations'});
+  if (paths.some((p) => p === 'automations.json' || p.startsWith('automation-memory/'))) send({type: 'automations'});
+  if (paths.some((p) => p.startsWith('research/'))) send({type: 'research'});
   if (paths.includes('fact-audit.json')) send({type: 'audit'});
   if (paths.some((p) => p.startsWith('avatar.'))) send({type: 'projects'});
 }

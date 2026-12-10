@@ -21,6 +21,7 @@ import * as doc from '../shared/docs/automations.ts';
 import type {Store} from '../shared/docs/automations.ts';
 import * as account from './account.ts';
 import * as memory from './automation-memory.ts';
+import * as memoryRules from '../shared/docs/memory.ts';
 import {AGENTS, AgentStartError, agentCli} from './agent.ts';
 import * as chat from './chat.ts';
 import * as insp from './inspiration.ts';
@@ -148,7 +149,7 @@ function memoryOf(id: string, project = PROJECT) {
   return project;
 }
 // Who writes: tools/memory.py says it's the agent; the page is him. An agent's entry remembers its run.
-const writer = (body: unknown) => ((body as {by?: unknown} | null)?.by === 'agent' ? ('agent' as const) : ('creator' as const));
+const {writer} = memoryRules;
 const runOf = (id: string) => [...active.entries()].find(([, a]) => a.automation === id)?.[0];
 const memoryChange = <T,>(fn: () => T) => {
   const r = fn();
