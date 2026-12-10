@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as account from './account.ts';
+import * as audience from './audience.ts';
 import * as automations from './automations.ts';
 import * as factAudit from './fact-audit.ts';
 import * as cloud from './cloud.ts';
@@ -124,7 +125,25 @@ const auditing = (project: string): Following => ({
   })(),
 });
 
+// An answer that takes minutes (the agent thinking): the job says it's still on it meanwhile, which keeps it its own.
+export async function answering<T>(job: ClaimedJob, work: Promise<T>, text = 'pensando') {
+  const beat = setInterval(() => void cloud.motorApi.progress(job.id, {text}).catch(() => {}), 30_000);
+  try {
+    return await work;
+  } finally {
+    clearInterval(beat);
+  }
+}
+const SUGGEST: Record<string, (p: Record<string, unknown>) => Promise<unknown>> = {
+  levels: () => audience.suggestLevels(),
+  pillars: () => audience.suggestPillars(),
+  problems: (p) => audience.suggestProblems(p.pillars as string[]),
+  wants: (p) => audience.suggestWants(p),
+};
+
 const HANDLERS: Record<JobType, Handler> = {
+  // Read in that project (its audience) before the first await.
+  'audience.suggest': (project, p, job) => answering(job, withProject(project, () => SUGGEST[p.kind as string](p)), 'sugiriendo'),
   'audit.run': (project, p, job) => {
     withProject(project, () => factAudit.start(p.slugs));
     return follow(job, auditing(project), () => withProject(project, () => factAudit.stopIn(project)));

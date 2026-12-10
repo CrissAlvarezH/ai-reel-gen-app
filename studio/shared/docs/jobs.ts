@@ -10,6 +10,7 @@ import {bad} from './errors.ts';
 
 const ID = /^[0-9a-f]{8}$/; // an automation's or a run's id (newId)
 const REPORT_ID = /^[0-9a-f]{10}$/; // an audit report's (fact-audit.ts)
+const SUGGEST = ['levels', 'pillars', 'problems', 'wants'];
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown, what: string) => {
   if (typeof v !== 'string' || !ID.test(v)) throw bad(`${what} no es válida`);
@@ -107,6 +108,22 @@ export const JOBS = {
   'inspiration.analyse': {params: onReel},
   'inspiration.refresh': {params: onReel},
   'inspiration.stop': {params: (p) => ({account: igUser(p.account)})},
+  // Perfil de audiencia: the agent's suggestions (levels, pillars, problems, wants), as the page asks for them. It
+  // answers within minutes: the web waits for it.
+  'audience.suggest': {
+    ask: true,
+    params: (p) => {
+      if (!SUGGEST.includes(p.kind as string)) throw bad('esa sugerencia no existe');
+      const out: Record<string, unknown> = {kind: p.kind};
+      const strings = (v: unknown, max: number) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => x.slice(0, 300)) : []);
+      if (p.kind === 'problems') out.pillars = strings(p.pillars, 30);
+      if (p.kind === 'wants') {
+        out.only = strings(p.only, 100);
+        out.wants = (Array.isArray(p.wants) ? p.wants : []).slice(0, 100).map((w) => (isObj(w) ? {want: String(w.want ?? '').slice(0, 300), so1: String(w.so1 ?? '').slice(0, 300), so2: String(w.so2 ?? '').slice(0, 300)} : {}));
+      }
+      return out;
+    },
+  },
   // Auditoría: the chosen videos, each a new report (his agent's subscription), and stopping one.
   'audit.run': {
     params: (p) => {
