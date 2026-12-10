@@ -8,7 +8,7 @@ import path from 'node:path';
 import {after, beforeEach, test} from 'node:test';
 import type {SyncGroupId} from '../shared/types.ts';
 import {fakeCloud, type FakeProject} from './sync-fake-cloud.ts';
-import {GROUPS, classify, parseScope} from './sync-rules.ts';
+import {GROUPS, classify, covers, inScope, parseScope, startsOf} from './sync-rules.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reel-sync-'));
 process.on('exit', () => fs.rmSync(root, {recursive: true, force: true}));
@@ -125,6 +125,24 @@ test('the allow-list: what goes and what never goes', () => {
   assert.equal(parseScope('video:../x'), null);
   assert.equal(parseScope('group:nada'), null);
   assert.deepEqual(parseScope('group:ideas'), {kind: 'group', group: 'ideas'});
+});
+
+test('conversations travel with the videos, as blobs (a long one passes the size of a document)', () => {
+  assert.deepEqual(classify('chats/_general.json', 'project'), {group: 'videos', storage: 'blob'});
+  assert.deepEqual(classify('chats/un-video.json', 'project'), {group: 'videos', storage: 'blob'});
+  for (const no of ['chats/../x.json', 'chats/a/b.json', 'chats/Mayus.json', 'chats/a.json.tmp', 'chats/a.txt'])
+    assert.equal(classify(no, 'project'), null, no);
+  const chats = parseScope('chats')!;
+  assert.deepEqual(chats, {kind: 'chats'});
+  assert.ok(inScope('chats/_general.json', 'videos', chats));
+  assert.ok(!inScope('videos/a/script.md', 'videos', chats));
+  // A video's job takes its conversation along; the whole group covers the chats' own job.
+  const video = parseScope('video:un-video')!;
+  assert.ok(inScope('chats/un-video.json', 'videos', video));
+  assert.ok(!inScope('chats/otro.json', 'videos', video));
+  assert.ok(startsOf(video, 'project').includes('chats/un-video.json'));
+  assert.ok(covers('group:videos', 'chats'));
+  assert.ok(!covers('group:ideas', 'chats'));
 });
 
 /* ───── The protocol ───── */

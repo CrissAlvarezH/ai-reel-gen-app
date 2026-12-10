@@ -13,6 +13,7 @@ import {appConfig, setAppConfig, ROOT} from './workspace.ts';
 import {killServer, startServer} from './opencode-server.ts';
 import type {OpenCodeTurn} from './opencode-turn.ts';
 import {agentEnv, isolating, jobEnv, jobModel, meterClaude, spawnIsolated} from './isolation.ts';
+import {CLAUDE_MODELS} from '../shared/docs/models.ts';
 
 // What a turn's output means, whatever CLI produced it.
 export type AgentEvent =
@@ -441,14 +442,8 @@ export const claude: AgentCli = {
     });
   },
 
-  // The ids are Claude Code's aliases, which move to newer versions on their own: update the labels when they do.
-  models: () => [
-    {id: '', label: 'Predeterminado', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
-    {id: 'fable', label: 'Fable 5.1', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
-    {id: 'opus', label: 'Opus 5.5', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
-    {id: 'sonnet', label: 'Sonnet 5.5', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
-    {id: 'haiku', label: 'Haiku 5.5', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
-  ],
+  // shared/docs/models.ts: the web's chat offers the same.
+  models: () => CLAUDE_MODELS,
 
   commands() {
     // The list the last session gave (skills, plugins, built-ins); before any, the built-ins below and the
@@ -461,7 +456,6 @@ export const claude: AgentCli = {
   },
 };
 
-const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // Built-ins that work in a headless turn, described in the studio's language.
 const CLAUDE_BUILTINS: Record<string, string> = {
   compact: 'Resume la conversación para liberar contexto (puedes decirle qué conservar)',

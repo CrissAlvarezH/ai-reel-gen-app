@@ -1,12 +1,12 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import ResizeHandle from '@/components/common/ResizeHandle';
 import {marked} from 'marked';
-import {ArrowUp, Check, History, ImagePlus, Lightbulb, Loader2, PanelRightClose, PanelRightOpen, Plus, ShieldCheck, Square, Target, Wrench, X} from 'lucide-react';
+import {ArrowUp, Check, Clock, Coins, History, ImagePlus, Lightbulb, Loader2, PanelRightClose, PanelRightOpen, Plus, ShieldCheck, Square, Target, Wrench, X} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {cn} from '@/lib/utils';
 import ListSkeleton from '@/components/common/ListSkeleton';
 import {DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger} from '@/components/ui/dropdown-menu';
-import {accountApi, chatApi, fmtAgo, fmtTime, inspirationApi, useAgentId, useAgentName, useSocket, type ChatItem, type ChatList, type ChatMeta, type ChatState, type IdeaRef, type InspirationRef} from './api';
+import {ON_WEB, accountApi, chatApi, fmtAgo, fmtTime, inspirationApi, useAgentId, useAgentName, useSocket, type ChatCost, type ChatItem, type ChatList, type ChatMeta, type ChatState, type IdeaRef, type InspirationRef} from './api';
 import {AgentLogo} from './AgentLogo';
 import {useStudio} from './studio';
 import {CommandMenu, ContextRing, ModePicker, ModelPicker, matchCommands, refreshChatOptions, useChatOptions} from './ChatControls';
@@ -30,6 +30,19 @@ function Elapsed({since}: {since: number}) {
 }
 
 const Unread = () => <span className="size-2 flex-none rounded-full bg-red-500" />;
+
+// On the web a turn is charged in credits (the account's Plan y consumo): what it's expected to use while it waits or
+// runs, then what it used.
+const credits = (n: number) => `${n < 10 ? n.toFixed(1).replace(/\.0$/, '') : Math.round(n)} crédito${n === 1 ? '' : 's'}`;
+function TurnCost({cost, running}: {cost: ChatCost; running: boolean}) {
+  const text = cost.credits !== null && !running ? `Este turno: ${credits(cost.credits)}` : cost.estimate !== null ? `Unos ${credits(cost.estimate)} por turno` : null;
+  if (!text) return null;
+  return (
+    <span className="flex items-center gap-1 text-xs text-muted-foreground" title="Se descuentan de tu plan (Plan y consumo)">
+      <Coins className="size-3" /> {text}
+    </span>
+  );
+}
 
 // The agent asking before it acts. The turn waits here until it's answered.
 function PermissionCard({item, onAnswer}: {item: Extract<ChatItem, {role: 'permission'}>; onAnswer: (allow: boolean) => Promise<unknown>}) {
@@ -231,6 +244,7 @@ function Conversation({chatKey, chatId, slug, visible, onNew}: {chatKey: string;
   const ready = images.filter((i) => i.name).map((i) => i.name!);
   // Paste or drop: each image is uploaded right away; anything else is left out, saying so.
   const addImages = (files: File[]) => {
+    if (ON_WEB) return setErr('En la web todavía no puedes adjuntar imágenes al mensaje');
     const ok = files.filter(isImage).slice(0, Math.max(0, MAX_IMAGES - images.length));
     if (files.length > ok.length) setErr(files.some((f) => !isImage(f)) ? 'Solo imágenes PNG, JPG, WebP o GIF' : `Como mucho ${MAX_IMAGES} imágenes por mensaje`);
     for (const f of ok) {
@@ -277,7 +291,10 @@ function Conversation({chatKey, chatId, slug, visible, onNew}: {chatKey: string;
   useEffect(() => void load(), [load]);
 
   useSocket((msg) => {
-    if (msg.type !== 'chat' || msg.slug !== chatKey || msg.chat !== chatId) return;
+    if (msg.type !== 'chat' || msg.slug !== chatKey) return;
+    // The web says when to read it again (its turn moved on the motor), for this one or any of the key's.
+    if (msg.op === 'reload') return void ((msg.chat === chatId || msg.chat === '') && load());
+    if (msg.chat !== chatId) return;
     setSt((s) => {
       if (!s) return s;
       switch (msg.op) {
@@ -440,12 +457,17 @@ function Conversation({chatKey, chatId, slug, visible, onNew}: {chatKey: string;
         {st?.running && st.live && (
           <div className="prose prose-sm max-w-none dark:prose-invert prose-p:my-2 prose-img:my-2 prose-img:inline-block prose-img:max-h-72 prose-img:max-w-full prose-img:rounded-md after:ml-0.5 after:animate-pulse after:content-['▍']" dangerouslySetInnerHTML={{__html: md(st.live)}} />
         )}
-        {st?.running && (
+        {st?.running && st.queued ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <Clock className="size-3.5" /> En cola · {st.queued}
+          </div>
+        ) : st?.running ? (
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <Loader2 className="size-3.5 animate-spin" /> Trabajando · {st.started && <Elapsed since={st.started} />}
             {st.tool && <span className="truncate">· {st.tool}</span>}
           </div>
-        )}
+        ) : null}
+        {st?.cost && <TurnCost cost={st.cost} running={st.running} />}
       </div>
 
       <div className="flex flex-col gap-2 px-3 pt-1 pb-3">
@@ -589,9 +611,11 @@ function Conversation({chatKey, chatId, slug, visible, onNew}: {chatKey: string;
                 e.target.value = '';
               }}
             />
-            <Button variant="ghost" size="icon-sm" className="flex-none rounded-full text-muted-foreground" onClick={() => picker.current?.click()} title="Adjuntar imágenes (también puedes pegarlas o arrastrarlas)">
-              <ImagePlus />
-            </Button>
+            {!ON_WEB && (
+              <Button variant="ghost" size="icon-sm" className="flex-none rounded-full text-muted-foreground" onClick={() => picker.current?.click()} title="Adjuntar imágenes (también puedes pegarlas o arrastrarlas)">
+                <ImagePlus />
+              </Button>
+            )}
             {st && <ModelPicker options={options} model={st.model} effort={st.effort} onChange={setOptions} open={pickerOpen} onOpenChange={setPickerOpen} />}
             {st && <ModePicker options={options} mode={st.mode} onChange={setMode} />}
             <span className="min-w-0 flex-1 truncate pl-1 text-xs">

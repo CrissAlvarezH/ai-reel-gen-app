@@ -1,6 +1,6 @@
 // A workspace from before projects (videos/ at the root) opened for the first time: everything goes into
 // projects/principal/, including the conversations from both places they used to live (studio/data/, older, and
-// .reel-studio/chats/), even when both are there.
+// .reel-studio/chats/), even when both are there; they end in the project's chats/.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,7 +27,7 @@ put('.reel-studio/chats/repetido.json', '{"de":".reel-studio"}');
 put('.reel-studio/index.sqlite', 'x');
 
 const workspace = await import('./workspace.ts');
-const chats = path.join(root, 'projects', 'principal', '.reel-studio', 'chats');
+const chats = path.join(root, 'projects', 'principal', 'chats');
 
 test('the old layout moves into projects/principal', () => {
   assert.equal(workspace.PROJECT, 'principal');

@@ -16,7 +16,7 @@ import * as settings from './settings.ts';
 import * as skills from './skills.ts';
 import * as config from './config.ts';
 import * as voice from './voice.ts';
-import {create, createCarousel, installing} from './create.ts';
+import {installing, startPublication} from './create.ts';
 import {AGENTS, agentUsage, currentAgent, openFiles, setAgent} from './agent.ts';
 import * as beats from './beats.ts';
 import {listStyles, isStyleFile} from './styles.ts';
@@ -290,58 +290,19 @@ app.post('/api/reels/:slug/reveal-thumbnail', reel, handle((req) => {
 // Structure tags for the script, suggested by the agent (the UI saves them to audio/beats.json).
 app.post('/api/reels/:slug/beats/suggest', reel, handle((req) => beats.suggest(req.body?.text)));
 
-// New reel from its first message (server/create.ts): named by the agent, copied from its style's template, and the
-// message goes straight to the reel's own agent, on the model and effort chosen there. Its first turn only gives its
-// read of the idea and asks whether to start (FIRST_TURN). npm install keeps running in the background.
-const FIRST_TURN =
-  'Antes de nada: en este primer turno NO investigues, no busques en internet, no leas skills ni archivos, no transcribas nada, no escribas ni cambies archivos y no uses ninguna herramienta. ' +
-  'Responde solo con un párrafo breve, de tres o cuatro frases, con tu análisis de la idea (qué promete, a quién le sirve, qué ángulo ves y qué le falta) y termina con esta pregunta, tal cual y en su propia línea: ¿Empiezo la investigación para la creación? ' +
-  'Cuando responda que sí, arranca el proceso completo (skill reel-studio). Si te corrige o añade algo, ajusta el párrafo y vuelve a preguntar: no empieces hasta su sí.';
-// Started from a card (Usar una idea guardada, Idear para tu audiencia): no idea yet, so the first turn proposes three.
-const FIRST_PICK =
-  'Antes de nada: en este primer turno solo puedes leer, sin cambiar nada: el tablero de ideas (tools/ideas.py show), el perfil de audiencia (config/audience.json) y los títulos de los videos que ya hizo (videos/*/title.txt). No busques en internet, no escribas ni cambies archivos. ' +
-  'Responde con una o dos frases de análisis y luego 3 propuestas numeradas, la que recomiendas primero. Cada una: un título corto en negrita, de qué va el video en una frase, a quién le pega (el problema o deseo de su perfil y el nivel de conciencia al que le habla) y el gancho de apertura entre comillas. ' +
-  'Termina con esta pregunta, tal cual y en su propia línea: ¿Con cuál empezamos? ' +
-  'Cuando elija una (o la corrija o combine), actualiza title.txt con ese tema y arranca el proceso completo (skill reel-studio): investigación, guion y video. Si ninguna le convence, propone otras 3 distintas y vuelve a preguntar.';
-// A new carousel: the same start as a video, its own first turn.
-const CAROUSEL_FIRST_TURN =
-  'Antes de nada: en este primer turno NO investigues, no busques en internet, no leas skills ni archivos, no escribas ni cambies archivos y no uses ninguna herramienta. ' +
-  'Responde solo con un párrafo breve, de tres o cuatro frases, con tu análisis de la idea como carrusel de Instagram (qué promete la portada, a quién le sirve, qué ángulo ves, cuántas láminas más o menos y qué le falta) y termina con esta pregunta, tal cual y en su propia línea: ¿Empiezo a crear el carrusel? ' +
-  'Cuando responda que sí, arranca el proceso completo (skill carousel). Si te corrige o añade algo, ajusta el párrafo y vuelve a preguntar: no empieces hasta su sí.';
-const CAROUSEL_FIRST_PICK =
-  'Antes de nada: en este primer turno solo puedes leer, sin cambiar nada: el tablero de ideas (tools/ideas.py show), el perfil de audiencia (config/audience.json), los títulos de lo que ya hizo (videos/*/title.txt) y, si partes de un video, su guion. No busques en internet, no escribas ni cambies archivos. ' +
-  'Responde con una o dos frases de análisis y luego 3 propuestas de carrusel numeradas, la que recomiendas primero. Cada una: un título corto en negrita, de qué va en una frase, a quién le pega y el texto de la portada entre comillas, con cuántas láminas. ' +
-  'Termina con esta pregunta, tal cual y en su propia línea: ¿Con cuál empezamos? ' +
-  'Cuando elija una (o la corrija o combine), actualiza title.txt con ese tema y arranca el proceso completo (skill carousel). Si ninguna le convence, propone otras 3 distintas y vuelve a preguntar.';
-async function newCarousel(body: Record<string, unknown>) {
-  const {text, brief, context, style: styleId, from, model, effort} = body;
-  const {slug, title: name, style} = await createCarousel(text, styleId, from, (s, ok, log) => {
-    send({type: 'changed', slug: s});
-    if (!ok) chat.note(s, `npm install falló en videos/${s}${log ? `\n${log.trim().split('\n').slice(-5).join('\n')}` : ''}`, true);
-  });
-  chat.startWith(slug, {model, effort});
-  const source = typeof from === 'string' && from ? ` Parte del video «${title(from) ?? from}» (videos/${from}/: su guion en audio/vo.txt, su caption en caption.md; queda en from.txt): úsalo como insumo, sin cambiar ese video.` : '';
-  chat.send(slug, {
-    text: text as string,
-    context: {...((context as object) ?? {}), page: 'carousel', slug},
-    note: `[Carrusel nuevo: acabo de crear videos/${slug}/ desde carousel-template/ (kind.txt = carousel) a partir de este mensaje, con el título «${name}» (en title.txt) y el estilo «${style.name}» (styles/${style.id}/style.json, en style.txt), en 4:5 (1080×1350).${source} npm install corre en segundo plano: no renderices hasta que exista node_modules/.bin/remotion.]\n\n${typeof brief === 'string' && brief.trim() ? `[${CAROUSEL_FIRST_PICK}]\n\n[Lo que pidió al empezar (él solo ve su mensaje): ${brief.trim().slice(0, 4000)}]` : `[${CAROUSEL_FIRST_TURN}]`}`,
-  });
-  return {slug, title: name, kind: 'carousel' as const};
-}
+// New reel or carousel from its first message (server/create.ts): named by the agent, copied from its style's template,
+// and the message goes straight to its own agent, on the model and effort chosen there. npm install keeps running in
+// the background.
+const installed = (s: string, ok: boolean, log: string) => {
+  send({type: 'changed', slug: s});
+  if (!ok) chat.note(s, `npm install falló en videos/${s}${log ? `\n${log.trim().split('\n').slice(-5).join('\n')}` : ''}`, true);
+};
 app.post('/api/reels', handle(async (req) => {
-  if (req.body?.kind === 'carousel') return newCarousel(req.body);
-  const {text, brief, context, style: styleId, videoFormat, clips, model, effort} = req.body ?? {};
-  const {slug, title, style, kind, uploaded} = await create(text, styleId, videoFormat, clips, (s, ok, log) => {
-    send({type: 'changed', slug: s});
-    if (!ok) chat.note(s, `npm install falló en videos/${s}${log ? `\n${log.trim().split('\n').slice(-5).join('\n')}` : ''}`, true);
-  });
-  chat.startWith(slug, {model, effort});
-  chat.send(slug, {
-    text,
-    context: {...(context ?? {}), page: 'reel', slug},
-    note: `[Video nuevo: acabo de crear videos/${slug}/ desde ${style.template}/ a partir de este mensaje, con el título «${title}» (en title.txt), el estilo «${style.name}» (styles/${style.id}/style.json, en style.txt)${style.ready ? '' : style.skill ? `; su skill: ${style.skill}, sobre la plantilla ${style.template}/` : `, que aún no tiene skill ni plantilla propias: su aspecto sale de su style.json, sobre la plantilla ${style.template}/`}${kind ? ` y el formato «${kind.name}» (formats/${kind.id}/format.json, en format.txt${kind.skill ? `; su skill: ${kind.skill}` : ''})` : ''}.${uploaded.length ? ` Subió su grabación: ${uploaded.map((n) => `footage/${n}`).join(', ')}.` : ''} npm install corre en segundo plano: no renderices ni hagas stills hasta que exista node_modules/.bin/remotion.]\n\n${typeof brief === 'string' && brief.trim() ? `[${FIRST_PICK}]\n\n[Lo que pidió al empezar (él solo ve su mensaje): ${brief.trim().slice(0, 4000)}]` : `[${FIRST_TURN}]`}`,
-  });
-  return {slug, title};
+  const {model, effort} = req.body ?? {};
+  const made = await startPublication(req.body ?? {}, installed);
+  chat.startWith(made.slug, {model, effort});
+  chat.send(made.slug, made.input);
+  return {slug: made.slug, title: made.title, ...(made.kind === 'carousel' ? {kind: 'carousel' as const} : {})};
 }));
 
 // Delete a video for good: its folder (renders, script, voice, images, his recording) and its conversations. Its

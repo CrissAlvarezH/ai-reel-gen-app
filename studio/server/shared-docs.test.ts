@@ -12,6 +12,7 @@ import * as automations from '../shared/docs/automations.ts';
 import * as own from '../shared/docs/account.ts';
 import * as audit from '../shared/docs/audit.ts';
 import {cleanJob} from '../shared/docs/jobs.ts';
+import * as chats from '../shared/docs/chats.ts';
 import {mergeImages, mergeVoice, readImages, readSocial, readVoice, socialDoc} from '../shared/docs/settings.ts';
 
 test('cleanFormat is the same check as scripts/new-video.mjs', async () => {
@@ -213,4 +214,42 @@ test('a video\'s page: its edits, reviews and carousel slides, each checked', ()
   assert.throws(() => cleanJob('check.run', {slug: 'uno', check: 'otra'}), /no existe/);
   assert.deepEqual(cleanJob('check.model', {check: 'audience', model: ''}).params, {check: 'audience', model: ''});
   assert.throws(() => cleanJob('beats.suggest', {slug: 'uno', text: ' '}), /vacío/);
+});
+
+test("the web's chat: a message's job, checked before it is queued", () => {
+  const ok = cleanJob('chat.turn', {key: 'un-video', chat: 'abcd12', text: '  cambia el gancho  ', model: 'haiku', context: {page: 'reel', x: {deep: 1}}, refs: [{account: 'a'}]});
+  assert.deepEqual(ok.params, {key: 'un-video', chat: 'abcd12', text: 'cambia el gancho', model: 'haiku', context: {page: 'reel'}});
+  assert.deepEqual(cleanJob('chat.turn', {key: '_general', chat: 'abcd12', text: 'hola', create: {kind: 'carousel', from: 'un-video', format: 'x'}}).params.create, {kind: 'carousel', from: 'un-video'});
+  assert.throws(() => cleanJob('chat.turn', {key: '_general', chat: 'abcd12', text: '   '}), /mensaje vacío/);
+  assert.throws(() => cleanJob('chat.turn', {key: '../x', chat: 'abcd12', text: 'hola'}));
+  assert.throws(() => cleanJob('chat.turn', {key: '_general', chat: '../a', text: 'hola'}), /conversación/);
+  assert.throws(() => cleanJob('chat.turn', {key: 'un-video', chat: 'abcd12', text: 'hola', create: {kind: 'video'}}), /conversación general/);
+  assert.throws(() => cleanJob('chat.turn', {key: '_general', chat: 'abcd12', text: 'x'.repeat(20_001)}), /demasiado largo/);
+});
+
+test('conversations: a store read forgivingly, its list rows, and a turn merged without repeating items', () => {
+  const old = chats.readStore({sessionId: 's', items: [{id: 'a', role: 'user', text: 'hola', comments: [], ts: 5}]});
+  assert.equal(old.old, true);
+  assert.equal(old.store.chats[0].sessionId, 's');
+  const {store} = chats.readStore({active: 'zz', chats: [{id: 'x1', items: null, closed: true}, {id: 'x2', items: []}, 'basura']});
+  assert.deepEqual(store.chats.map((c) => c.id), ['x1', 'x2']);
+  assert.equal(store.active, 'x2', 'a missing active is the last open one');
+  assert.equal(chats.readStore(null).store.chats.length, 1);
+
+  const c: chats.Chat = {id: 'c1', sessionId: 's', items: [{id: 'u', role: 'user', text: 'un titulo', comments: [], ts: 1}, {id: 'r', role: 'assistant', text: 'ok', ts: 2}], created: 1, seenAt: 1};
+  assert.deepEqual(chats.metaOf(c, true), {id: 'c1', title: 'un titulo', created: 1, lastTs: 2, running: true, unread: true, closed: false, agent: 'claude'});
+  assert.deepEqual(chats.withTurn(c.items, [c.items[1], {id: 'n', role: 'assistant', text: 'nuevo', ts: 3}]).map((i) => i.id), ['u', 'r', 'n']);
+  assert.equal(chats.keyOfChatPath(chats.chatPath('un-video')), 'un-video');
+  assert.equal(chats.keyOfChatPath('chats/../x.json'), null);
+  assert.ok(chats.CHAT_ID.test(chats.newChatId()));
+});
+
+test("a turn's report fits what the account keeps: long parts cut, the oldest items left out", () => {
+  const big = 'x'.repeat(20_000);
+  const items = Array.from({length: 12}, (_, i) => ({id: `t${i}`, role: 'tool' as const, name: 'Bash', result: big, ts: i}));
+  const r = chats.fitReport({key: 'k', chat: 'c', started: 1, live: big, tool: null, items: [{id: 'a', role: 'assistant', text: big, ts: 0}, ...items], context: null}, 8000);
+  assert.ok(JSON.stringify(r).length <= 8000);
+  assert.ok(r.live.length <= 6001);
+  assert.ok((r.omitted ?? 0) > 0);
+  assert.equal(r.items.at(-1)!.id, 't11', 'the newest stay');
 });
