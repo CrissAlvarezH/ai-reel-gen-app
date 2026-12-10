@@ -665,7 +665,7 @@ async function cycle(ctx: Context): Promise<CycleResult> {
   if (ctx.scope.kind === 'full') {
     // Catching up read from 0: what it had to leave for later may be older than the base, which then steps back for it.
     state.baseRev = !Number.isFinite(held) ? Math.max(state.baseRev, head) : catching ? Math.min(head, held) : Math.max(state.baseRev, Math.min(head, held));
-    state.behind = ctx.channel === 'project' ? (['videos', 'ideas', 'settings', 'sources', 'reels', 'automations', 'audit'] as SyncGroupId[]).filter((g) => !ctx.active.has(g)) : [];
+    state.behind = ctx.channel === 'project' ? (['videos', 'ideas', 'settings', 'sources', 'reels', 'research', 'automations', 'audit'] as SyncGroupId[]).filter((g) => !ctx.active.has(g)) : [];
     for (const g of ctx.active) state.groupsAt[g] = now;
   } else {
     const g = ctx.scope.kind === 'group' ? ctx.scope.group : 'videos';
