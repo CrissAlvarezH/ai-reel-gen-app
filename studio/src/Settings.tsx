@@ -940,7 +940,39 @@ const GROUPS: SettingsGroup[] = [
   },
 ];
 
-const SECTIONS = GROUPS.flatMap((g) => g.sections.map((s) => ({...s, group: g.label})));
+// The cards of each section, by name: the account's web shows only those it has (Settings' cards).
+const CARDS: Record<string, string[]> = {
+  proyecto: ['project', 'rules', 'projectsCloud', 'danger'],
+  cuenta: ['account'],
+  instagram: ['instagram'],
+  carpeta: ['workspace', 'profile'],
+  apariencia: ['appearance'],
+  modo: ['keys'],
+  agente: ['agent'],
+  skills: ['skills'],
+  voz: ['voice'],
+  datos: ['social', 'images'],
+  requisitos: ['requirements'],
+};
+// The card each subsection scrolls to.
+const ANCHOR_CARD: Record<string, string> = {
+  'ajustes-proyecto': 'project',
+  'ajustes-reglas': 'rules',
+  'ajustes-peligro': 'danger',
+  'ajustes-carpeta': 'workspace',
+  'ajustes-perfil': 'profile',
+  'ajustes-voz': 'voice',
+  'ajustes-scraper': 'social',
+  'ajustes-imagenes': 'images',
+};
+
+// Only the sections with a card to show, and in them only the subsections of those cards.
+function visibleGroups(show: (card: string) => boolean): SettingsGroup[] {
+  return GROUPS.map((g) => ({
+    ...g,
+    sections: g.sections.filter((s) => (CARDS[s.id] ?? []).some(show)).map((s) => ({...s, subsections: s.subsections.filter((x) => show(ANCHOR_CARD[x.anchor] ?? ''))})),
+  })).filter((g) => g.sections.length > 0);
+}
 
 // Without a section in the route (#/ajustes): Proyecto, the first of General, as before.
 const DEFAULT_SECTION = 'proyecto';
@@ -948,15 +980,19 @@ const DEFAULT_SECTION = 'proyecto';
 // A card's wrapper, for the nav's subsections to scroll to. Empty: takes no gap.
 const ANCHOR = 'flex scroll-mt-6 flex-col gap-4 empty:hidden';
 
-export function Settings({section: wanted}: {section?: string | null}) {
+// cards: the names (CARDS) of the only cards to show; none: all of them.
+export function Settings({section: wanted, cards}: {section?: string | null; cards?: string[]}) {
   const {uiRef} = useStudio();
-  const section = SECTIONS.find((s) => s.id === wanted) ?? SECTIONS.find((s) => s.id === DEFAULT_SECTION)!;
+  const show = (card: string) => !cards || cards.includes(card);
+  const groups = cards ? visibleGroups(show) : GROUPS;
+  const sections = groups.flatMap((g) => g.sections.map((s) => ({...s, group: g.label})));
+  const section = sections.find((s) => s.id === wanted) ?? sections.find((s) => s.id === DEFAULT_SECTION) ?? sections[0];
   uiRef.current = {page: 'settings'};
   const {keys, setKeys, err} = useKeys();
 
   return (
     <main className="mx-auto flex max-w-5xl flex-col gap-6 p-6 md:flex-row md:items-start md:gap-8">
-      <SettingsNav groups={GROUPS} active={section.id} />
+      <SettingsNav groups={groups} active={section.id} />
 
       <div key={section.id} className="animate-fade-in flex min-w-0 flex-1 flex-col gap-4">
         <SettingsHeader group={section.group} title={section.label} description={section.description} />
@@ -965,14 +1001,14 @@ export function Settings({section: wanted}: {section?: string | null}) {
         {section.id === 'proyecto' && (
           <>
             <div id="ajustes-proyecto" className={ANCHOR}>
-              <ProjectCard />
+              {show('project') && <ProjectCard />}
             </div>
             <div id="ajustes-reglas" className={ANCHOR}>
-              <ProjectRulesCard />
+              {show('rules') && <ProjectRulesCard />}
             </div>
-            <ProjectsCloudCard />
+            {show('projectsCloud') && <ProjectsCloudCard />}
             <div id="ajustes-peligro" className={ANCHOR}>
-              <DangerZone />
+              {show('danger') && <DangerZone />}
             </div>
           </>
         )}
@@ -981,10 +1017,10 @@ export function Settings({section: wanted}: {section?: string | null}) {
         {section.id === 'carpeta' && (
           <>
             <div id="ajustes-carpeta" className={ANCHOR}>
-              <WorkspaceCard />
+              {show('workspace') && <WorkspaceCard />}
             </div>
             <div id="ajustes-perfil" className={ANCHOR}>
-              <ProfileCard />
+              {show('profile') && <ProfileCard />}
             </div>
           </>
         )}
@@ -1000,10 +1036,10 @@ export function Settings({section: wanted}: {section?: string | null}) {
         {section.id === 'datos' && (
           <>
             <div id="ajustes-scraper" className={ANCHOR}>
-              <SocialCard keys={keys} onKeys={setKeys} />
+              {show('social') && <SocialCard keys={keys} onKeys={setKeys} />}
             </div>
             <div id="ajustes-imagenes" className={ANCHOR}>
-              <ImagesCard keys={keys} onKeys={setKeys} />
+              {show('images') && <ImagesCard keys={keys} onKeys={setKeys} />}
             </div>
           </>
         )}

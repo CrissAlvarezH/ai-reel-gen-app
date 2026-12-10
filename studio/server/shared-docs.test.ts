@@ -7,6 +7,7 @@ import {test} from 'node:test';
 import * as ideas from '../shared/docs/ideas.ts';
 import {mergeAudience, readAudience} from '../shared/docs/audience.ts';
 import {cleanFormat, mergeProfile, readProfile} from '../shared/docs/profile.ts';
+import {mergeImages, mergeVoice, readImages, readSocial, readVoice, socialDoc} from '../shared/docs/settings.ts';
 
 test('cleanFormat is the same check as scripts/new-video.mjs', async () => {
   const cli = (await import(pathToFileURL(path.resolve(import.meta.dirname, '../../scripts/new-video.mjs')).href)) as {cleanFormat: (v: unknown) => unknown};
@@ -36,4 +37,25 @@ test('the audience: read forgivingly, and a save says when the "who" changed', (
 test('a board that is not an object stops instead of becoming empty; none yet is the default lists', () => {
   assert.deepEqual(ideas.readBoard(undefined).lists.map((l) => l.name), ideas.DEFAULT_LISTS);
   assert.throws(() => ideas.readBoard(null, 'projects/x/ideas.json'), (e: Error & {status?: number}) => e.status === 500 && e.message.includes('projects/x/ideas.json'));
+});
+
+test('voice: the defaults under what is saved, and a change keeps each field in range', () => {
+  assert.equal(readVoice(null).model, 'eleven_v4');
+  assert.equal(readVoice({speed: 1}).speed, 1);
+  const v = mergeVoice({voiceId: 'a', voiceName: 'Ana'}, {speed: 9, stability: -1, voiceName: null, nope: 1});
+  assert.deepEqual([v.voiceId, v.voiceName, v.speed, v.stability], ['a', null, 1.2, 0]);
+  assert.equal('nope' in v, false);
+});
+
+test('images: keyless sources stay on; only the ones with a key change', () => {
+  const i = mergeImages({pexels: false}, {commons: false, generated: true, pexels: 'sí'});
+  assert.deepEqual([i.commons, i.generated, i.pexels], [true, true, false]);
+  assert.equal(readImages(undefined).generated, false);
+});
+
+test('social: the saved one, else the first with a key, else Apify; an unknown one is refused', () => {
+  assert.equal(readSocial({source: 'scrapecreators'}, () => false), 'scrapecreators');
+  assert.equal(readSocial(null, (k) => k === 'SCRAPECREATORS_API_KEY'), 'scrapecreators');
+  assert.equal(readSocial({source: 'otro'}, () => false), 'apify');
+  assert.throws(() => socialDoc('otro'), /fuente desconocida/);
 });
