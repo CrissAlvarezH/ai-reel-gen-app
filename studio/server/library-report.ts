@@ -39,7 +39,7 @@ function seenOf(slug: string) {
   } catch {
     /* a video: no slides */
   }
-  return `${READS.map((r) => mtime(path.join(dir, r))).join(',')},${slides}|${carousel.rendering(slug)}`;
+  return `${READS.map((r) => mtime(path.join(dir, r))).join(',')},${slides}|${carousel.rendering(slug)}|${carousel.renderError(slug)}`;
 }
 
 export const pageOf = (slug: string): ReelPage =>

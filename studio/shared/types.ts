@@ -96,6 +96,7 @@ export type CarouselDetail = Omit<ReelSummary, 'words'> & {
   automation: string;
   from: {slug: string; title: string | null} | null; // the video whose script it started from (from.txt)
   rendering: boolean; // ./render.sh running from the studio
+  renderError: string | null; // why the last one from the studio failed (its log's last lines), until the next one starts
   installing: boolean; // npm install still running
 };
 

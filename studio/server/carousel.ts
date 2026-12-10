@@ -177,6 +177,10 @@ export function summaryParts(slug: string) {
 export const installs = new Set<string>();
 const renders = new Map<string, {log: string}>();
 export const rendering = (slug: string) => renders.has(slug);
+// Why the last render failed, by the carousel's folder (a slug may repeat across projects), so its page says it (on the
+// web there's no chat to). Only in memory, like the render itself.
+const failed = new Map<string, string>();
+export const renderError = (slug: string) => failed.get(dirOf(slug)) ?? null;
 
 export function detailParts(slug: string, vers: CarouselVersion[], slides: CarouselSlide[]) {
   const dir = dirOf(slug);
@@ -193,6 +197,7 @@ export function detailParts(slug: string, vers: CarouselVersion[], slides: Carou
     automation: read(path.join(dir, 'automatizacion.json')) ?? '',
     from: from && fs.existsSync(path.join(VIDEOS, from)) ? {slug: from, title: read(path.join(VIDEOS, from, 'title.txt'))?.trim() || null} : null,
     rendering: rendering(slug),
+    renderError: renderError(slug),
     installing: installs.has(slug),
   } satisfies Partial<CarouselDetail>;
 }
@@ -277,6 +282,7 @@ export function render(slug: string, note: string, onDone: (r: {ok: boolean; ver
   if (!manifest(slug).slides.length) throw httpError(400, 'el carrusel no tiene láminas todavía');
   const job = {log: ''};
   renders.set(slug, job);
+  failed.delete(dir);
   const p = spawn('bash', ['render.sh', note.slice(0, 200)], {cwd: dir, env: process.env});
   const add = (d: Buffer) => (job.log = (job.log + d).slice(-4000));
   p.stdout.on('data', add);
@@ -284,7 +290,10 @@ export function render(slug: string, note: string, onDone: (r: {ok: boolean; ver
   const end = (ok: boolean) => {
     if (!renders.delete(slug)) return;
     const version = /out\/(v\d+)\s*$/.exec(job.log.trim())?.[1];
-    onDone(ok && version ? {ok, version} : {ok: false, error: job.log.trim().split('\n').slice(-6).join('\n') || 'falló el render'});
+    if (ok && version) return onDone({ok, version});
+    const error = job.log.trim().split('\n').slice(-6).join('\n') || 'falló el render';
+    failed.set(dir, error);
+    onDone({ok: false, error});
   };
   p.on('error', () => end(false));
   p.on('close', (code) => end(code === 0));
