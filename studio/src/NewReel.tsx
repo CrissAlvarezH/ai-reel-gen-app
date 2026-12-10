@@ -3,7 +3,7 @@ import {ArrowRight, ArrowUp, Check, ChevronRight, Film, Lightbulb, Loader2, Mic,
 import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue} from '@/components/ui/select';
 import {Button} from '@/components/ui/button';
 import {Textarea} from '@/components/ui/textarea';
-import {api, audienceApi, ideasApi, useAgentName} from './api';
+import {ON_WEB, api, audienceApi, ideasApi, useAgentName} from './api';
 import {AgentPicker, ModelPicker, useChatOptions} from './ChatControls';
 import {useStudio} from './studio';
 import {useStyles} from './StylePicker';
@@ -112,7 +112,8 @@ export function NewReel({kind: pub = 'video'}: {kind?: PublicationKind}) {
   const defaultStyle = (styles?.find((s) => s.projectDefault) ?? styles?.find((s) => s.default) ?? styles?.[0])?.id ?? null;
   const style = picked ?? defaultStyle;
   // The kind of video: the default one unless he picks another. Some need his recording.
-  const formats = useFormats();
+  // On the web there's no uploading his recording yet: only the formats that don't need it.
+  const formats = useFormats()?.filter((f) => !ON_WEB || !f.footage);
   const [pickedFormat, setPickedFormat] = useState<string | null>(null);
   const kind = (pickedFormat ? formats?.find((f) => f.id === pickedFormat) : null) ?? formats?.find((f) => f.default) ?? formats?.[0] ?? null;
   const [clips, setClips] = useState<Clip[]>([]);
@@ -157,16 +158,17 @@ export function NewReel({kind: pub = 'video'}: {kind?: PublicationKind}) {
       const choice = chosen ? {model: chosen.model, effort: chosen.effort} : undefined;
       if (carousel) {
         const brief = start === 'video' && source ? `Quiero un carrusel a partir del guion de mi video «${source.title ?? source.slug}» (videos/${source.slug}/audio/vo.txt). No es copiar el guion en láminas: adapta su idea a un carrusel que se entienda sin el video, con su propia portada.` : how?.prompt;
-        const {slug} = await api.createCarousel(msg, {...uiRef.current}, style ?? undefined, start === 'video' ? source?.slug : undefined, choice, start === 'video' ? undefined : brief);
+        const made = await api.createCarousel(msg, {...uiRef.current}, style ?? undefined, start === 'video' ? source?.slug : undefined, choice, start === 'video' ? undefined : brief);
         // From a video the idea is given: the first turn reads it and asks to start, like a written one.
         setOpen(true);
-        location.hash = `#/carrusel/${slug}`;
+        // On the web it's made on the motor: its conversation shows in the library until it moves to it.
+        location.hash = made.slug ? `#/carrusel/${made.slug}` : '#/';
         return;
       }
       const ids = needsClips ? clips.flatMap((c) => (c.id ? [c.id] : [])) : undefined;
-      const {slug} = await api.create(msg, {...uiRef.current}, style ?? undefined, kind?.id, ids, choice, how?.prompt);
+      const made = await api.create(msg, {...uiRef.current}, style ?? undefined, kind?.id, ids, choice, how?.prompt);
       setOpen(true);
-      location.hash = `#/reel/${slug}`;
+      location.hash = made.slug ? `#/reel/${made.slug}` : '#/';
     } catch (e) {
       setErr((e as Error).message);
       setSent('');

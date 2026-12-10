@@ -286,7 +286,16 @@ export type ChatState = {
   effort: string; // '' = the model's default
   mode: string; // how it asks for permission; '' if this agent has no choice
   context: ChatContext | null; // how full the session's context window is, as of its last reply
+  // On the web (the account's docs/motor-central.md §10, chat): a turn is a job for the motor. queued: what its turn
+  // says while it waits there ("2 antes que tú en la cola"); cost: the credits its last turn is expected to use, then
+  // what it used (null while unknown, or when it isn't charged).
+  queued?: string | null;
+  cost?: ChatCost | null;
 };
+export type ChatCost = {estimate: number | null; credits: number | null};
+// A turn as the motor reports it while it runs (its job's progress) and when it's over: the conversation's key (a
+// video's, once a general one moved to it), what it has said so far and the items of this turn, as in its file.
+export type ChatTurnReport = {key: string; chat: string; started: number | null; live: string; tool: string | null; items: ChatItem[]; context: ChatContext | null; moved?: string; omitted?: number};
 
 // The model and reasoning effort a conversation runs with, chosen in the chat's message box.
 export type AgentModel = {id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null};
@@ -414,6 +423,7 @@ export type ChatEvent =
   | {op: 'options'; model: string; effort: string}
   | {op: 'mode'; mode: string}
   | {op: 'moved'; to: string} // a general conversation went on in the video it created
+  | {op: 'reload'} // read it again (the web: its turn moved on the motor; chat '' is any of the key's)
   | {op: 'chats'};
 
 // workspace: the studio now works on another folder (every page reloads).

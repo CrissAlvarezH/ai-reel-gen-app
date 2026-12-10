@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import * as cloud from './cloud.ts';
-import {GROUPS, classify, covers, isGroup, parseScope, scopeKey, videoOf, type Channel, type Scope} from './sync-rules.ts';
+import {GROUPS, chatOf, classify, covers, groupOf, isGroup, parseScope, scopeKey, videoOf, type Channel, type Scope} from './sync-rules.ts';
 import {download, docOnDisk, land, loadState, netCause, peekState, review, runCycle, saveState, target, type Context, type CycleResult, type Failure} from './sync.ts';
 import {readJson, writeJson} from './platform.ts';
 import {watchTree, type TreeWatcher} from './tree-watch.ts';
@@ -254,7 +254,7 @@ async function execute(project: string, dir: string, job: SyncJob, signal: Abort
   const cloudId = link.cloudId!;
   const active = cloud.syncGroups(dir);
   const out: Done = {stats: emptyStats(), warnings: [], paths: [], failed: [], confirm: null};
-  const group = scope.kind === 'video' ? 'videos' : scope.kind === 'group' ? scope.group : null;
+  const group = groupOf(scope);
   if (group && !active.has(group)) return out; // switched off after it was queued
   if (scope.kind === 'full' && job.trigger === 'manual') {
     const st = loadState(dir, 'project', cloudId);
@@ -367,6 +367,11 @@ function onDisk(project: string, dir: string, nameIn: string | null) {
   const rel = nameIn.split(path.sep).join('/').normalize('NFC');
   const render = RENDER.exec(rel);
   if (render) return later(`render:${project}:${render[1]}:${render[2]}`, timing.renderWait, () => checkRender(project, dir, render[1], render[2]));
+  // A conversation goes up a few seconds after it changes, like a document (during a long turn, every few minutes).
+  if (chatOf(rel) !== null) {
+    if (eligible(dir, 'videos')) later(`chats:${project}:`, timing.groupWait, () => enqueue(project, 'chats'), timing.maxWait);
+    return;
+  }
   const c = classify(rel, 'project');
   // A video's working files don't enqueue anything: it syncs when it's finished, not on every save.
   if (!c || c.group === 'videos') return;
@@ -655,7 +660,7 @@ export function runNow(project: string, body: {scope?: unknown; confirmDeletes?:
   const scope: Scope | null = parseScope(body?.scope);
   if (!scope) throw httpError(400, 'alcance no válido');
   const active = cloud.syncGroups(dir);
-  const group = scope.kind === 'video' ? 'videos' : scope.kind === 'group' ? scope.group : null;
+  const group = groupOf(scope);
   if (group && !active.has(group)) throw httpError(409, 'ese grupo está apagado');
   if (!active.size) throw httpError(409, 'activa al menos un grupo');
   if (scope.kind !== 'full' && !loadState(dir, 'project', cloudId).firstFullAt) throw httpError(409, 'primero haz una sincronización completa');
@@ -702,7 +707,7 @@ export function setGroups(project: string, groupsIn: unknown) {
     q.jobs = q.jobs.filter((j) => {
       if (!waitingJob(j)) return true;
       const s = parseScope(j.scope);
-      const g = s?.kind === 'video' ? 'videos' : s?.kind === 'group' ? s.group : null;
+      const g = s ? groupOf(s) : null;
       return !g || groups[g] !== false;
     });
   });

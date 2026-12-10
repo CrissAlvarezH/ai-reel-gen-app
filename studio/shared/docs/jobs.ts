@@ -6,6 +6,7 @@ import {MAX_ACCOUNT_REELS, MAX_ANALYSIS_SECONDS, RESEARCH_MAX_ANALYSE} from '../
 import {CODE as REEL_CODE, USER as IG_USER} from './inspiration.ts';
 import {ID as RESEARCH_ID, KEY as RESEARCH_KEY} from './research.ts';
 import {SLIDE_ID, SLUG} from './audit.ts';
+import {CHAT_ID, GENERAL} from './chats.ts';
 import {bad} from './errors.ts';
 
 const ID = /^[0-9a-f]{8}$/; // an automation's or a run's id (newId)
@@ -74,6 +75,66 @@ const str = (v: unknown, max: number, error: string, empty = false) => {
   if (typeof v !== 'string' || v.length > max || (!empty && !v)) throw bad(error);
   return v;
 };
+
+// A message to the agent from the web (the cloud's docs/motor-central.md §10, chat): its turn runs on the motor, in
+// the conversation chat of key (a video's, or the general one). What goes with it, as the app's chat sends it: where he
+// is in the UI (context: its plain fields only), the reels and ideas attached and the reviews of the video. create: it
+// starts a new video or carousel (Nuevo reel), which the motor makes before the turn, as the app does. model/effort:
+// his choice in its message box, within his plan (the motor checks again). The text is his: the account runs it
+// through its guardrails before queueing it.
+export const MAX_CHAT_TEXT = 20_000;
+const AUDITS = ['audience', 'hook', 'facts'];
+const plain = (v: unknown) => {
+  if (!isObj(v)) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, x] of Object.entries(v).slice(0, 30)) {
+    if (!/^[a-zA-Z]{1,30}$/.test(k)) continue;
+    if (typeof x === 'string') out[k] = x.slice(0, 200);
+    else if ((typeof x === 'number' && Number.isFinite(x)) || typeof x === 'boolean') out[k] = x;
+  }
+  return out;
+};
+const objects = (v: unknown, max: number, keys: string[]) =>
+  (Array.isArray(v) ? v : []).slice(0, max).flatMap((x) => {
+    if (!isObj(x)) return [];
+    const o: Record<string, string | boolean> = {};
+    for (const k of keys) if (typeof x[k] === 'string') o[k] = (x[k] as string).slice(0, 300);
+    if (x.own === true) o.own = true;
+    return [o];
+  });
+function chatTurn(p: Record<string, unknown>) {
+  const key = p.key === GENERAL ? GENERAL : slug(p.key);
+  if (typeof p.chat !== 'string' || !CHAT_ID.test(p.chat)) throw bad('conversación no encontrada', 404);
+  if (p.text != null && typeof p.text !== 'string') throw bad('el mensaje no es válido');
+  const text = ((p.text as string | undefined) ?? '').trim();
+  if (text.length > MAX_CHAT_TEXT) throw bad(`el mensaje es demasiado largo (máximo ${MAX_CHAT_TEXT} caracteres)`);
+  const out: Record<string, unknown> = {key, chat: p.chat, text};
+  if (p.model != null && p.model !== '') out.model = str(p.model, 80, 'ese modelo no es válido');
+  if (p.effort != null && p.effort !== '') out.effort = str(p.effort, 20, 'ese esfuerzo no es válido');
+  const context = plain(p.context);
+  if (context) out.context = context;
+  const refs = key === GENERAL ? objects(p.refs, 20, ['account', 'code', 'label']) : [];
+  const ideas = key === GENERAL ? objects(p.ideas, 20, ['id', 'title']) : [];
+  const audit = key === GENERAL || !Array.isArray(p.audit) ? [] : [...new Set(p.audit.filter((k): k is string => AUDITS.includes(k as string)))];
+  if (refs.length) out.refs = refs;
+  if (ideas.length) out.ideas = ideas;
+  if (audit.length) out.audit = audit;
+  if (p.create != null) {
+    if (key !== GENERAL || !isObj(p.create)) throw bad('un video nuevo empieza en la conversación general');
+    const c = p.create;
+    if (c.kind !== 'video' && c.kind !== 'carousel') throw bad('eso no se puede crear');
+    if (!text) throw bad(`escribe de qué va el ${c.kind === 'carousel' ? 'carrusel' : 'video'}`);
+    out.create = {
+      kind: c.kind,
+      ...(c.style != null && c.style !== '' ? {style: str(c.style, 80, 'el estilo no es válido')} : {}),
+      ...(c.kind === 'video' && c.format != null && c.format !== '' ? {format: str(c.format, 80, 'el formato no es válido')} : {}),
+      ...(c.kind === 'carousel' && c.from != null && c.from !== '' ? {from: slug(c.from)} : {}),
+      ...(typeof c.brief === 'string' && c.brief.trim() ? {brief: c.brief.trim().slice(0, 4000)} : {}),
+    };
+  }
+  if (!text && !refs.length && !ideas.length && !audit.length) throw bad('mensaje vacío');
+  return out;
+}
 
 // What a job spends on the motor (the cloud's docs/motor-central.md §4): render, CPU and long; agent, a turn of Claude;
 // light, downloads, estimates and edits. The central motor has a number of slots for each, and the account hands it
@@ -222,6 +283,8 @@ export const JOBS = {
   'research.analyse': {class: 'agent', params: analyse},
   'research.report': {class: 'agent', params: onResearch},
   'research.stop': {params: onResearch},
+  // The chat on the web: a turn of the agent (it lasts as long as the turn; the page follows its reports).
+  'chat.turn': {class: 'agent', params: chatTurn},
 } satisfies Record<string, Spec>;
 
 export type JobType = keyof typeof JOBS;

@@ -10,7 +10,7 @@
 // Projects: each channel the creator makes videos for is a project, in projects/<id>/ — its videos/, its
 // config/ (profile.json, voice.json, account.json: its Instagram; images.json, social.json, chat.json: its
 // preferences), ideas.json, account/ (Mi cuenta's downloads), inspiration/ (other accounts' reels) and
-// .reel-studio/chats (its conversations). Everything else is shared by every project, at the workspace's
+// chats/ (its conversations). Everything else is shared by every project, at the workspace's
 // root: tools, template, scripts, styles, skills, agent instructions, .venv, .env (keys) and the SQLite index,
 // which spans them. A workspace from before projects gets its videos, profile, voice, account and conversations
 // moved into projects/principal/ when it's opened, and an inspiration/ from when it was shared goes to the project
@@ -146,9 +146,27 @@ function applyProject(id: string) {
   PROJECT_DIR = id ? projectDir(id) : path.join(ROOT, '.reel-studio', 'sin-proyecto');
   VIDEOS = path.join(PROJECT_DIR, 'videos');
   CONFIG = path.join(PROJECT_DIR, 'config');
-  DATA = path.join(PROJECT_DIR, '.reel-studio', 'chats');
+  DATA = path.join(PROJECT_DIR, 'chats');
+  if (id) moveChats(PROJECT_DIR);
   fs.mkdirSync(DATA, {recursive: true});
   fs.mkdirSync(VIDEOS, {recursive: true});
+}
+
+// Conversations used to be in .reel-studio/chats/, which never leaves this computer; now they're in chats/, which syncs
+// with the account (the web's chat reads them). Each file moves unless chats/ already has its own (it came from the
+// account): that one stays and the old one is kept as it was.
+function moveChats(dir: string) {
+  const from = path.join(dir, '.reel-studio', 'chats');
+  let names: string[];
+  try {
+    names = fs.readdirSync(from);
+  } catch {
+    return;
+  }
+  const to = path.join(dir, 'chats');
+  fs.mkdirSync(to, {recursive: true});
+  for (const n of names) if (!fs.existsSync(path.join(to, n))) fs.renameSync(path.join(from, n), path.join(to, n));
+  if (!fs.readdirSync(from).length) fs.rmdirSync(from);
 }
 
 /* ───── Projects ───── */
@@ -386,7 +404,7 @@ export function projectContents(id: string): ProjectContents {
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
   const board = jsonOf(path.join(dir, 'ideas.json'));
   const username = jsonOf(path.join(dir, 'config', 'account.json')).username;
-  const chats = path.join(dir, '.reel-studio', 'chats');
+  const chats = path.join(dir, 'chats');
   let files: string[] = [];
   try {
     files = fs.readdirSync(chats).filter((n) => n.endsWith('.json'));

@@ -50,9 +50,9 @@ test('a conversation moves to a video of its own project, not of the open one', 
   const ws = await import('./workspace.ts');
   const chat = await import('./chat.ts');
   ws.openProject('canal-b');
-  const chatsOfA = path.join(root, 'projects/canal-a/.reel-studio/chats');
+  const chatsOfA = path.join(root, 'projects/canal-a/chats');
   assert.equal(chat.videoOfChats(chatsOfA, 'solo-en-a'), true);
-  assert.equal(chat.videoOfChats(path.join(root, 'projects/canal-b/.reel-studio/chats'), 'solo-en-a'), false);
+  assert.equal(chat.videoOfChats(path.join(root, 'projects/canal-b/chats'), 'solo-en-a'), false);
   assert.equal(chat.videoOfChats(chatsOfA, '../canal-a'), false);
 });
 

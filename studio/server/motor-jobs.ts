@@ -28,6 +28,7 @@ import * as beats from './beats.ts';
 import * as carousel from './carousel.ts';
 import * as scriptCheck from './script-check.ts';
 import * as hookCheck from './hook-check.ts';
+import {chatTurn} from './chat-job.ts';
 import {listSlugs} from './reels.ts';
 import * as syncQueue from './sync-queue.ts';
 import {currentJob, isolating, meter, prepareRunner, runIsolated, setUsageFile, type JobScope, type UsageEvent} from './isolation.ts';
@@ -39,6 +40,8 @@ type Handler = (project: string, params: Record<string, unknown>, job: ClaimedJo
 // What a job is about, that may have just been made on the web: once it's here, the job needn't wait for the whole sync.
 const researchHere = (project: string, p: Record<string, unknown>) => fs.existsSync(path.join(projectDir(project), 'research', p.research as string, 'research.json'));
 const NEEDS: Partial<Record<JobType, (project: string, p: Record<string, unknown>) => boolean>> = {
+  // A video's conversation needs the video.
+  'chat.turn': (project, p) => p.key === '_general' || fs.existsSync(path.join(projectDir(project), 'videos', p.key as string)),
   'automation.run': (project, p) => automations.has(project, p.automation as string),
   'research.estimate': researchHere,
   'research.propose': researchHere,
@@ -258,6 +261,8 @@ const HANDLERS: Record<JobType, Handler> = {
   'research.analyse': researching((project, id, p) => research.analyse(project, id, p.keys ? {keys: p.keys} : {top: p.top})),
   'research.report': researching(research.report),
   'research.stop': (project, p) => (research.stop(project, p.research as string), {ok: true}),
+  // The web's chat: the job lasts as long as the turn (server/chat-job.ts).
+  'chat.turn': (project, p, job) => chatTurn(project, p, job, follow),
 };
 
 // The project here that the job is about. The central motor brings it if it isn't here yet, into its owner's folder.
