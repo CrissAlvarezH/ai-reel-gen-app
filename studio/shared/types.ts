@@ -47,6 +47,11 @@ export type ReelSummary = {
   release: ReelRelease | null; // where it stands on Instagram (the card's line under its hook); null: not finished yet
 };
 
+// What the Biblioteca on the web needs besides the list (server/library-report.ts): the models a review can run on and
+// the formats a video can be. And one video's page there: its detail and, for a video, its two reviews.
+export type LibraryExtras = {checkModels: CheckModels; formats: ReelFormat[]};
+export type ReelPage = {reel: ReelDetail | CarouselDetail; checks: {audience: ScriptCheckState; hook: HookCheckState} | null};
+
 // In the detail, words is the timed VO (src/words.json), not the summary's word count.
 // A video on its way out: sent and on its way (publishing), waiting for its time (scheduled, at), out (published, at:
 // when, null if Mi cuenta doesn't know) or rendered and not sent yet (ready). From publicaciones.json and Mi cuenta.

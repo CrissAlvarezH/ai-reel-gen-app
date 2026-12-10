@@ -19,7 +19,7 @@ import * as voice from './voice.ts';
 import {create, createCarousel, installing} from './create.ts';
 import {AGENTS, agentUsage, currentAgent, openFiles, setAgent} from './agent.ts';
 import * as beats from './beats.ts';
-import {carouselStyle, listStyles, isStyleFile} from './styles.ts';
+import {listStyles, isStyleFile} from './styles.ts';
 import {listFormats, isFormatFile} from './formats.ts';
 import * as footage from './footage.ts';
 import {loadShellPath, reveal} from './platform.ts';
@@ -45,6 +45,7 @@ import {MOTOR, MOTOR_TIMING, every} from './motor.ts';
 import * as motorJobs from './motor-jobs.ts';
 import * as library from './library-report.ts';
 import {removeReel} from './remove-reel.ts';
+import * as edits from './reel-edits.ts';
 import type {Agent, IdeasBoard, ServerEvent} from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 4000);
@@ -165,36 +166,27 @@ const carouselOnly = (req: Req, res: Response, next: NextFunction) => {
   if (!validSlug(req.params.slug) || !listSlugs().includes(req.params.slug) || !carousel.isCarousel(req.params.slug)) return res.status(404).json({error: 'carrusel no encontrado'});
   next();
 };
-const changedCarousel = (slug: string, line: string) => {
-  chat.note(slug, line);
-  send({type: 'changed', slug});
-};
-const slideList = (ids: {id: string; title: string}[]) => ids.map((s, i) => `${i + 1}. ${s.id}${s.title ? ` («${s.title}»)` : ''}`).join(', ');
 app.get('/api/carousels/:slug', carouselOnly, handle((req) => carouselDetail(req.params.slug)));
+const changedCarousel = (slug: string) => send({type: 'changed', slug});
 app.put('/api/carousels/:slug/order', carouselOnly, handle((req) => {
-  const slides = carousel.reorder(req.params.slug, req.body?.order);
-  changedCarousel(req.params.slug, `Reordenaste las láminas del borrador: ${slideList(slides)}.`);
+  edits.reorderSlides(req.params.slug, req.body?.order);
+  changedCarousel(req.params.slug);
   return carouselDetail(req.params.slug);
 }));
 app.post('/api/carousels/:slug/slides', carouselOnly, handle((req) => {
-  const dup = typeof req.body?.duplicate === 'string';
-  const {id, slides} = carousel.addSlide(req.params.slug, req.body ?? {});
-  const n = slides.findIndex((s) => s.id === id) + 1;
-  changedCarousel(req.params.slug, dup ? `Duplicaste la lámina «${req.body.duplicate}» como «${id}» (ahora la ${n}).` : `Añadiste la lámina «${id}» en la posición ${n}, con un dibujo provisional (src/slides/${id}.tsx).`);
+  const id = edits.addSlide(req.params.slug, req.body ?? {});
+  changedCarousel(req.params.slug);
   return {id, carousel: carouselDetail(req.params.slug)};
 }));
 app.delete('/api/carousels/:slug/slides/:id', carouselOnly, handle((req) => {
-  carousel.removeSlide(req.params.slug, req.params.id);
-  changedCarousel(req.params.slug, `Quitaste la lámina «${req.params.id}» del borrador (su archivo src/slides/${req.params.id}.tsx sigue ahí).`);
+  edits.removeSlide(req.params.slug, req.params.id);
+  changedCarousel(req.params.slug);
   return carouselDetail(req.params.slug);
 }));
 // Renderizar: the next version from the draft as it is, without the agent (./render.sh).
 app.post('/api/carousels/:slug/render', carouselOnly, handle((req) => {
   const {slug} = req.params;
-  carousel.render(slug, typeof req.body?.note === 'string' ? req.body.note : 'desde Reel Studio', (r) => {
-    chat.note(slug, r.ok ? `Renderizaste el borrador como la versión ${r.version} (out/${r.version}/).` : `Falló el render del carrusel:\n${r.error}`, !r.ok);
-    send({type: 'changed', slug});
-  });
+  edits.renderCarousel(slug, req.body?.note, () => send({type: 'changed', slug}));
   send({type: 'changed', slug});
 }));
 // Exportar: a version's images, numbered in its order, with the caption and the credits, as a zip.
@@ -244,18 +236,14 @@ app.put('/api/reels/:slug/file', reel, handle((req) => {
 // The video's visual style (style.txt). The agent sees it in the [UI: …] line of the next message; the
 // transcript gets a line so the change shows in the conversation.
 app.put('/api/reels/:slug/style', reel, handle((req) => {
-  if (carousel.isCarousel(req.params.slug) && !carouselStyle(String(req.body?.style ?? ''))) throw httpError(400, 'ese estilo no tiene versión para carruseles');
-  const s = setStyle(req.params.slug, req.body?.style);
-  chat.note(req.params.slug, `Estilo cambiado a «${s.name}».`);
+  const s = edits.changeStyle(req.params.slug, req.body?.style);
   send({type: 'changed', slug: req.params.slug});
   return s;
 }));
 
 // The voice that narrates this video: its own (voice.json) or, with voice null, the one in Ajustes.
 app.put('/api/reels/:slug/voice', reel, handle((req) => {
-  const {voiceId, voiceName} = req.body ?? {};
-  const v = config.setVideoVoice(req.params.slug, typeof voiceId === 'string' && voiceId ? {voiceId, voiceName: String(voiceName ?? voiceId)} : null);
-  chat.note(req.params.slug, v?.own ? `Voz cambiada a «${v.name}» solo para este video.` : `Este video vuelve a usar la voz de Ajustes${v ? ` («${v.name}»)` : ''}.`);
+  const v = edits.changeVoice(req.params.slug, req.body);
   send({type: 'changed', slug: req.params.slug});
   return v;
 }));

@@ -3,6 +3,12 @@ import type {CalendarPublication, PublishInput, VideoPublication, VideoPublicati
 
 export type * from '../shared/types';
 
+// On the web (the cloud's web/, whose web-net.ts sets it before any page loads), what only this computer can do (show
+// a file in its folder, a comment for the agent's next message, his recording) gives way to what the web does:
+// downloading the file.
+export const ON_WEB = (globalThis as {REEL_STUDIO_WEB?: boolean}).REEL_STUDIO_WEB === true;
+export const downloadHref = (url: string) => `${url.split('?')[0]}?download=1`;
+
 async function json<T>(res: Response): Promise<T> {
   // The server always answers JSON; anything else (e.g. while it restarts) is an error, not an empty result.
   const body = await res.json().catch(() => null);

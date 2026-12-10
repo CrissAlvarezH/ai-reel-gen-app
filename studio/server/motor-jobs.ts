@@ -14,6 +14,12 @@ import * as insp from './inspiration.ts';
 import * as research from './research.ts';
 import * as library from './library-report.ts';
 import {removeReel} from './remove-reel.ts';
+import * as edits from './reel-edits.ts';
+import * as beats from './beats.ts';
+import * as carousel from './carousel.ts';
+import * as scriptCheck from './script-check.ts';
+import * as hookCheck from './hook-check.ts';
+import {listSlugs} from './reels.ts';
 import * as syncQueue from './sync-queue.ts';
 import {PROJECT, ROOT, openProject, projectDir, withProject} from './workspace.ts';
 import {cleanJob, type ClaimedJob, type JobType} from '../shared/docs/jobs.ts';
@@ -143,7 +149,52 @@ const SUGGEST: Record<string, (p: Record<string, unknown>) => Promise<unknown>> 
   wants: (p) => audience.suggestWants(p),
 };
 
+// A change to one of the project's videos from the web: made in that project, then its page's data goes up at once
+// (the web waits for the job, then reads it).
+const inVideo = (fn: (slug: string, p: Record<string, unknown>) => unknown) => async (project: string, p: Record<string, unknown>) => {
+  const out = withProject(project, () => {
+    if (!listSlugs().includes(p.slug as string)) throw Object.assign(new Error('ese video no existe en este equipo'), {status: 404});
+    return fn(p.slug as string, p);
+  });
+  await library.reportNow(project);
+  return out ?? {ok: true};
+};
+// Renderizar un carrusel: the job lasts as long as the render; the page sees it with the carousel's data.
+const rendering = (project: string, slug: string): Following => {
+  let end!: (error: string | null) => void;
+  const done = new Promise<string | null>((r) => (end = r));
+  withProject(project, () => edits.renderCarousel(slug, 'desde la web', (r) => end(r.ok ? null : (r.error ?? 'falló el render'))));
+  void library.reportNow(project);
+  return {report: () => ({text: 'renderizando', data: null}), done: done.finally(() => void library.reportNow(project))};
+};
+const CHECKS = {audience: scriptCheck, hook: hookCheck};
+
 const HANDLERS: Record<JobType, Handler> = {
+  'reel.style': inVideo((slug, p) => edits.changeStyle(slug, p.style)),
+  'reel.voice': inVideo((slug, p) => edits.changeVoice(slug, p) ?? {ok: true}),
+  'carousel.edit': inVideo((slug, p) => {
+    if (!carousel.isCarousel(slug)) throw Object.assign(new Error('ese video no es un carrusel'), {status: 400});
+    if (p.op === 'order') return void edits.reorderSlides(slug, p.order);
+    if (p.op === 'remove') return void edits.removeSlide(slug, p.id as string);
+    return {id: edits.addSlide(slug, p)};
+  }),
+  'carousel.render': (project, p, job) => {
+    if (!withProject(project, () => carousel.isCarousel(p.slug as string))) throw Object.assign(new Error('ese carrusel no existe en este equipo'), {status: 404});
+    return follow(job, rendering(project, p.slug as string), () => {});
+  },
+  // The review answers when the agent is done; its result is in the video's folder, which goes up right after.
+  'check.run': async (project, p, job) => {
+    const state = await answering<unknown>(job, CHECKS[p.check as 'audience' | 'hook'].run(p.slug as string, p.force === true, project), 'revisando');
+    await library.reportNow(project);
+    return state;
+  },
+  'check.model': async (project, p) => {
+    const models = withProject(project, () => scriptCheck.setModel(p.check, p.model));
+    await library.reportNow(project);
+    return models;
+  },
+  'beats.suggest': (project, p, job) => answering(job, withProject(project, () => beats.suggest(p.text)), 'etiquetando'),
+
   // Read in that project (its audience) before the first await.
   'audience.suggest': (project, p, job) => answering(job, withProject(project, () => SUGGEST[p.kind as string](p)), 'sugiriendo'),
   'audit.run': (project, p, job) => {

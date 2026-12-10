@@ -5,7 +5,7 @@
 import {MAX_ACCOUNT_REELS, MAX_ANALYSIS_SECONDS, RESEARCH_MAX_ANALYSE} from '../types.ts';
 import {CODE as REEL_CODE, USER as IG_USER} from './inspiration.ts';
 import {ID as RESEARCH_ID, KEY as RESEARCH_KEY} from './research.ts';
-import {SLUG} from './audit.ts';
+import {SLIDE_ID, SLUG} from './audit.ts';
 import {bad} from './errors.ts';
 
 const ID = /^[0-9a-f]{8}$/; // an automation's or a run's id (newId)
@@ -60,6 +60,20 @@ function processParams(p: Record<string, unknown>) {
   if (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > MAX_ANALYSIS_SECONDS) throw bad(`la duración máxima para analizar es de 1 a ${MAX_ANALYSIS_SECONDS} segundos`);
   return {...out, limit: limit(p.limit), maxSeconds, fetch: p.fetch === true};
 }
+
+const slug = (v: unknown) => {
+  if (typeof v !== 'string' || !SLUG.test(v)) throw bad('ese video no existe');
+  return v;
+};
+const slideId = (v: unknown) => {
+  if (typeof v !== 'string' || !SLIDE_ID.test(v)) throw bad('esa lámina no está en el carrusel');
+  return v;
+};
+// A short string; empty only where it means "the default".
+const str = (v: unknown, max: number, error: string, empty = false) => {
+  if (typeof v !== 'string' || v.length > max || (!empty && !v)) throw bad(error);
+  return v;
+};
 
 type Spec = {
   params: (raw: Record<string, unknown>) => Record<string, unknown>;
@@ -143,6 +157,49 @@ export const JOBS = {
     params: (p) => {
       if (typeof p.slug !== 'string' || !SLUG.test(p.slug)) throw bad('ese video no existe');
       return {slug: p.slug};
+    },
+  },
+  // A video's or carousel's page: its style and voice, a carousel's slides and rendering it, the two reviews of a
+  // script and the agent's structure tags for one. The edits answer at once (the web waits); a review, minutes.
+  'reel.style': {ask: true, params: (p) => ({slug: slug(p.slug), style: str(p.style, 80, 'el estilo no es válido')})},
+  'reel.voice': {
+    ask: true,
+    params: (p) => (p.voiceId == null || p.voiceId === '' ? {slug: slug(p.slug)} : {slug: slug(p.slug), voiceId: str(p.voiceId, 80, 'la voz no es válida'), voiceName: typeof p.voiceName === 'string' ? p.voiceName.slice(0, 120) : ''}),
+  },
+  'carousel.edit': {
+    ask: true,
+    params: (p) => {
+      const out = {slug: slug(p.slug)};
+      if (p.op === 'order') {
+        if (!Array.isArray(p.order) || !p.order.length || p.order.length > 50 || !p.order.every((x) => typeof x === 'string' && SLIDE_ID.test(x))) throw bad('el orden tiene que nombrar cada lámina una vez');
+        return {...out, op: 'order', order: p.order};
+      }
+      if (p.op === 'remove') return {...out, op: 'remove', id: slideId(p.id)};
+      if (p.op !== 'add') throw bad('ese cambio no existe');
+      return {...out, op: 'add', ...(p.after != null ? {after: slideId(p.after)} : {}), ...(p.duplicate != null ? {duplicate: slideId(p.duplicate)} : {}), ...(typeof p.title === 'string' ? {title: p.title.slice(0, 200)} : {})};
+    },
+  },
+  'carousel.render': {params: (p) => ({slug: slug(p.slug), ...(typeof p.note === 'string' ? {note: p.note.slice(0, 200)} : {})})},
+  'check.run': {
+    ask: true,
+    params: (p) => {
+      if (p.check !== 'audience' && p.check !== 'hook') throw bad('esa revisión no existe');
+      return {slug: slug(p.slug), check: p.check, force: p.force === true};
+    },
+  },
+  'check.model': {
+    ask: true,
+    params: (p) => {
+      if (p.check !== 'audience' && p.check !== 'hook') throw bad('esa revisión no existe');
+      return {check: p.check, model: str(p.model, 80, 'ese modelo no es válido', true)};
+    },
+  },
+  'beats.suggest': {
+    ask: true,
+    params: (p) => {
+      if (typeof p.text !== 'string' || !p.text.trim()) throw bad('el guion está vacío');
+      if (p.text.length > 20_000) throw bad('el guion es demasiado largo');
+      return {slug: slug(p.slug), text: p.text};
     },
   },
   // Investigación: what costs (searching) is asked for only after the page showed what it would cost (the estimate).

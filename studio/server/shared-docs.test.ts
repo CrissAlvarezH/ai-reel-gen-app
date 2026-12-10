@@ -200,3 +200,17 @@ test('Perfil de audiencia: what a suggestion takes from the page, bounded', () =
   assert.deepEqual(w, {kind: 'wants', only: ['Ahorrar'], wants: [{want: 'Ahorrar', so1: 'x', so2: ''}, {}]});
   assert.throws(() => cleanJob('audience.suggest', {kind: 'otra'}), /no existe/);
 });
+
+test('a video\'s page: its edits, reviews and carousel slides, each checked', () => {
+  assert.deepEqual(cleanJob('reel.style', {slug: 'uno', style: 'collage'}), {type: 'reel.style', params: {slug: 'uno', style: 'collage'}, ask: true});
+  assert.throws(() => cleanJob('reel.style', {slug: '../x', style: 'collage'}), /no existe/);
+  assert.deepEqual(cleanJob('reel.voice', {slug: 'uno', voiceId: ''}).params, {slug: 'uno'});
+  assert.deepEqual(cleanJob('carousel.edit', {slug: 'uno', op: 'remove', id: 's1'}).params, {slug: 'uno', op: 'remove', id: 's1'});
+  assert.throws(() => cleanJob('carousel.edit', {slug: 'uno', op: 'rm', id: 's1'}), /no existe/);
+  assert.throws(() => cleanJob('carousel.edit', {slug: 'uno', op: 'order', order: ['../x']}), /orden/);
+  assert.equal(cleanJob('carousel.render', {slug: 'uno'}).ask, false);
+  assert.deepEqual(cleanJob('check.run', {slug: 'uno', check: 'hook', force: 1}).params, {slug: 'uno', check: 'hook', force: false});
+  assert.throws(() => cleanJob('check.run', {slug: 'uno', check: 'otra'}), /no existe/);
+  assert.deepEqual(cleanJob('check.model', {check: 'audience', model: ''}).params, {check: 'audience', model: ''});
+  assert.throws(() => cleanJob('beats.suggest', {slug: 'uno', text: ' '}), /vacío/);
+});

@@ -14,7 +14,7 @@ import {readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
 import {KEYS, getKey, setKey} from './settings.ts';
 import type {ClaimedJob, JobStatus} from '../shared/docs/jobs.ts';
-import type {AutomationRun, CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, PublicationStatus, ReelSummary, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
+import type {AutomationRun, CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, LibraryExtras, PublicationStatus, ReelPage, ReelSummary, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
 
 // REEL_STUDIO_CLOUD_URL wins over it, to develop against a local copy of the cloud.
 const DEFAULT_URL = 'https://ai-reel-gen.socialsannin.com';
@@ -799,4 +799,6 @@ export const linkedHere = () =>
       })
     : [];
 // ignored: this computer isn't the project's (the account keeps its computer's library only).
-export const reportLibrary = (cloudId: string, reels: ReelSummary[]) => call<{ok: true; ignored?: boolean}>('/api/motor/library', {body: {projectId: cloudId, reels}, timeout: 30_000, routeIsNew: true});
+export const reportLibrary = (cloudId: string, reels: ReelSummary[], extras: LibraryExtras) => call<{ok: true; ignored?: boolean}>('/api/motor/library', {body: {projectId: cloudId, reels, extras}, timeout: 30_000, routeIsNew: true});
+// One video's page: its detail and its reviews.
+export const reportReelPage = (cloudId: string, slug: string, page: ReelPage) => call<{ok: true; ignored?: boolean}>('/api/motor/library/page', {body: {projectId: cloudId, slug, page}, timeout: 30_000, routeIsNew: true});
