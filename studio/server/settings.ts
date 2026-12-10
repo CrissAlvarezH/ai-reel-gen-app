@@ -1,87 +1,15 @@
 // API keys, "local" mode: entered in the UI and kept in the workspace's .env (gitignored, 0600), where the
-// tools already read them. Keys never go back to the browser: only whether each is set, its last 4
+// tools already read them. Which keys there are and how each is checked: shared/docs/keys.ts (the account's web uses
+// the same). Keys never go back to the browser: only whether each is set, its last 4
 // characters, and what the service said when it was checked.
 import fs from 'node:fs';
 import {httpError} from './reels.ts';
 import {ENV} from './workspace.ts';
 import type {KeyStatus, Settings} from '../shared/types.ts';
+import {KEYS, checkKey, keyValueProblem} from '../shared/docs/keys.ts';
 
 
-type KeyDef = {label: string; check: (key: string) => Promise<string>};
-
-export const KEYS: Record<string, KeyDef> = {
-  ELEVENLABS_API_KEY: {
-    label: 'ElevenLabs',
-    // GET /v1/user answers with the account's subscription when the key is good.
-    check: async (key) => {
-      const r = await fetch('https://api.elevenlabs.io/v1/user', {headers: {'xi-api-key': key}});
-      if (!r.ok) throw new Error(r.status === 401 ? 'clave rechazada por ElevenLabs' : `ElevenLabs respondió ${r.status}`);
-      const u = (await r.json()) as {subscription?: {tier?: string; character_limit?: number; character_count?: number}};
-      const sub = u.subscription ?? {};
-      const left = sub.character_limit != null ? sub.character_limit - (sub.character_count ?? 0) : null;
-      return [sub.tier && `plan ${sub.tier}`, left != null && `${left.toLocaleString('es')} caracteres disponibles`].filter(Boolean).join(' · ') || 'válida';
-    },
-  },
-  PEXELS_API_KEY: {
-    label: 'Pexels',
-    check: async (key) => {
-      const r = await fetch('https://api.pexels.com/v1/search?query=paper&per_page=1', {headers: {Authorization: key}});
-      if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? 'clave rechazada por Pexels' : `Pexels respondió ${r.status}`);
-      const left = r.headers.get('x-ratelimit-remaining');
-      return left ? `${Number(left).toLocaleString('es')} búsquedas disponibles este mes` : 'válida';
-    },
-  },
-  PIXABAY_API_KEY: {
-    label: 'Pixabay',
-    // A bad key answers 400 "[ERROR 400] Invalid or missing API key".
-    check: async (key) => {
-      const r = await fetch(`https://pixabay.com/api/?key=${encodeURIComponent(key)}&q=paper&per_page=3`);
-      if (!r.ok) throw new Error(r.status === 400 || r.status === 401 ? 'clave rechazada por Pixabay' : `Pixabay respondió ${r.status}`);
-      const left = r.headers.get('x-ratelimit-remaining');
-      return left ? `válida · ${left} búsquedas disponibles este minuto` : 'válida';
-    },
-  },
-  UNSPLASH_ACCESS_KEY: {
-    label: 'Unsplash',
-    check: async (key) => {
-      const r = await fetch('https://api.unsplash.com/search/photos?query=paper&per_page=1', {headers: {Authorization: `Client-ID ${key}`, 'Accept-Version': 'v1'}});
-      if (!r.ok) throw new Error(r.status === 401 ? 'clave rechazada por Unsplash' : `Unsplash respondió ${r.status}`);
-      const left = r.headers.get('x-ratelimit-remaining');
-      return left ? `${left} peticiones disponibles esta hora` : 'válida';
-    },
-  },
-  OPENAI_API_KEY: {
-    label: 'OpenAI',
-    check: async (key) => {
-      const r = await fetch('https://api.openai.com/v1/models', {headers: {Authorization: `Bearer ${key}`}});
-      if (!r.ok) throw new Error(r.status === 401 ? 'clave rechazada por OpenAI' : `OpenAI respondió ${r.status}`);
-      const {data} = (await r.json()) as {data?: {id: string}[]};
-      const img = data?.filter((m) => m.id.startsWith('gpt-image')).map((m) => m.id) ?? [];
-      return img.length ? `modelos de imagen: ${img.join(', ')}` : 'válida, pero sin modelos gpt-image en esta cuenta';
-    },
-  },
-  SCRAPECREATORS_API_KEY: {
-    label: 'ScrapeCreators',
-    // The balance call: free, and says what's left.
-    check: async (key) => {
-      const r = await fetch('https://api.scrapecreators.com/v1/account/credit-balance', {headers: {'x-api-key': key}});
-      if (r.status === 401) throw new Error('clave rechazada por ScrapeCreators');
-      if (!r.ok) throw new Error(`ScrapeCreators respondió ${r.status}`);
-      const b = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-      const n = [b.creditCount, b.credits, b.credits_remaining, b.balance].find((v) => typeof v === 'number') as number | undefined;
-      return n != null ? `${n.toLocaleString('es')} créditos disponibles` : 'válida';
-    },
-  },
-  APIFY_TOKEN: {
-    label: 'Apify',
-    check: async (key) => {
-      const r = await fetch('https://api.apify.com/v2/users/me', {headers: {Authorization: `Bearer ${key}`}});
-      if (!r.ok) throw new Error(r.status === 401 ? 'token rechazado por Apify' : `Apify respondió ${r.status}`);
-      const {data} = (await r.json()) as {data?: {username?: string; plan?: {id?: string}}};
-      return [data?.username && `usuario ${data.username}`, data?.plan?.id && `plan ${data.plan.id}`].filter(Boolean).join(' · ') || 'válido';
-    },
-  },
-};
+export {KEYS};
 
 function readEnv(): string {
   try {
@@ -129,18 +57,15 @@ export async function verify(name: string): Promise<Settings> {
   if (!k) throw httpError(400, 'clave desconocida');
   const v = getKey(name);
   if (!v) throw httpError(400, `${k.label}: no hay clave guardada`);
-  try {
-    checked.set(name, {ok: true, info: await k.check(v), at: Date.now()});
-  } catch (e) {
-    checked.set(name, {ok: false, info: (e as Error).message, at: Date.now()});
-  }
+  checked.set(name, await checkKey(name, v));
   return status();
 }
 
 export async function setKey(name: string, value: unknown): Promise<Settings> {
   if (!KEYS[name]) throw httpError(400, 'clave desconocida');
   const v = typeof value === 'string' ? value.trim() : '';
-  if (/[\s"'\n]/.test(v)) throw httpError(400, 'la clave no puede tener espacios ni comillas');
+  const problem = keyValueProblem(v);
+  if (problem) throw httpError(400, problem);
   writeKey(name, v);
   checked.delete(name);
   return v ? verify(name) : status();
