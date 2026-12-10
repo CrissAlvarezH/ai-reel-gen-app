@@ -13,7 +13,8 @@ import {CONFIG, CONFIG_DIR, PROJECT_DIR, listProjects, projectDir, setProjectClo
 import {readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
 import {KEYS, getKey, setKey} from './settings.ts';
-import type {CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, PublicationStatus, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
+import type {ClaimedJob, JobStatus} from '../shared/docs/jobs.ts';
+import type {AutomationRun, CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, PublicationStatus, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
 
 // REEL_STUDIO_CLOUD_URL wins over it, to develop against a local copy of the cloud.
 const DEFAULT_URL = 'https://ai-reel-gen.socialsannin.com';
@@ -640,6 +641,41 @@ export async function followAccountKeys() {
     }
   }
   return pulled;
+}
+
+/* ───── The motor's jobs (docs/web-y-motor.md §6 in the cloud) ───── */
+
+// claim waits on the account for up to ~20 s when there's nothing to do.
+export const motorApi = {
+  claim: () => call<{job: ClaimedJob | null}>('/api/motor/jobs/claim', {body: {}, timeout: 45_000, routeIsNew: true}),
+  progress: (id: string, progress: {text: string; pct?: number}) => call<{cancel: boolean}>(`/api/motor/jobs/${id}/progress`, {body: {progress}, timeout: 20_000, routeIsNew: true}),
+  finish: (id: string, status: Exclude<JobStatus, 'queued' | 'running'>, result: unknown) => call<{ok: true}>(`/api/motor/jobs/${id}/finish`, {body: {status, result}, timeout: 20_000, routeIsNew: true}),
+};
+
+// The project here that is that one of the account (linked to it, in this account).
+export function localProjectOf(cloudId: string) {
+  return locals().find((p) => activeLink(p.dir)?.cloudId === cloudId)?.id ?? null;
+}
+
+// A run of an automation, for the web's Automatizaciones (its history lives on the computer that ran it). Each change
+// goes up a moment later, whole, as it is then in the file; one that can't go up waits for the next change.
+const runTimers = new Map<string, NodeJS.Timeout>();
+export const RUN_REPORT_MS = {wait: 1_000};
+export function reportRun(dir: string, runId: string, read: () => AutomationRun | null) {
+  if (!signedIn() || !activeLink(dir)) return;
+  clearTimeout(runTimers.get(runId));
+  runTimers.set(
+    runId,
+    setTimeout(() => {
+      runTimers.delete(runId);
+      const l = activeLink(dir);
+      const run = read();
+      if (!l || !run) return;
+      void call('/api/motor/automation-runs', {body: {projectId: l.cloudId, run}, timeout: 20_000, routeIsNew: true}).catch((e) => {
+        if (!(e as {offline?: boolean; oldServer?: boolean}).offline && !(e as {oldServer?: boolean}).oldServer) console.warn('[automatización] no pude avisar a tu cuenta:', (e as Error).message);
+      });
+    }, RUN_REPORT_MS.wait).unref(),
+  );
 }
 
 /* ───── Name ───── */

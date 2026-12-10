@@ -42,6 +42,7 @@ import * as uploads from './uploads.ts';
 import * as publish from './publish.ts';
 import {coalescer, watchTree, type TreeWatcher, type TreeWatchOptions} from './tree-watch.ts';
 import {MOTOR, MOTOR_TIMING, every} from './motor.ts';
+import * as motorJobs from './motor-jobs.ts';
 import type {Agent, IdeasBoard, ServerEvent} from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 4000);
@@ -942,6 +943,8 @@ server.listen(PORT, HOST, () => {
   factAudit.startScanner();
   cloud.startPing();
   cloud.startHeartbeat(MOTOR, async () => ({agents: await chat.automationAgents()}));
+  // What the web asks this computer to do (shared/docs/jobs.ts): with or without its window.
+  motorJobs.startJobs();
   syncQueue.startSync();
   if (MOTOR) syncQueue.startPull(MOTOR_TIMING.pullEvery);
   // The web creates projects and changes keys in the account; the motor brings them here.

@@ -31,6 +31,7 @@ export function fakeCloud() {
     downAfterCommits: 0, // the network goes when this many commits have been answered
     userName: null as string | null,
     onFetch: null as (() => void) | null,
+    jobs: [] as {id: string; projectId: string; type: string; params: Record<string, unknown>}[], // what claim hands out, in order
   };
 
   const addProject = (id: string, slug: string, name: string, kind: FakeProject['kind'] = 'channel') => {
@@ -92,6 +93,9 @@ export function fakeCloud() {
         return send(200, {project: view(found)});
       }
       if (url.pathname === '/api/studio/heartbeat') return send(200, {ok: true, every: 30_000});
+      if (url.pathname === '/api/motor/jobs/claim') return send(200, {job: ctl.jobs.shift() ?? null});
+      if (/^\/api\/motor\/jobs\/[^/]+\/(finish|progress)$/.test(url.pathname)) return send(200, url.pathname.endsWith('progress') ? {cancel: false} : {ok: true});
+      if (url.pathname === '/api/motor/automation-runs') return send(200, {ok: true});
       if (url.pathname === '/api/studio/projects') return send(200, {projects: [...projects.values()].filter((p) => p.kind === 'channel' && !p.deleted).map(view)});
       const m = /^\/api\/studio\/projects\/([^/]+)(\/sync\/(.+))?$/.exec(url.pathname);
       if (!m) return send(404, {error: 'no'});

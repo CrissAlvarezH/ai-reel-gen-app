@@ -852,6 +852,33 @@ test('the motor brings the projects made on the web by itself, once, and takes t
   assert.equal(fs.existsSync(projectFile('hecho-en-la-web')), false);
 });
 
+test('the motor runs what the web asks, checked again here, and tells the account how each run goes', async () => {
+  const jobs = await import('./motor-jobs.ts');
+  cloud.RUN_REPORT_MS.wait = 10;
+  const auto = {id: 'aaaa1111', name: 'Mi cuenta', cron: '0 9 * * *', enabled: true, created: 1, steps: [{type: 'account', limit: 3}]};
+  write(A, 'automations.json', JSON.stringify({automations: [auto], runs: []}));
+  const finished = () => fake.log.filter((l) => l.url.endsWith('/finish')).map((l) => ({url: l.url, ...(l.body as {status: string; result: unknown})}));
+  await jobs.runJob({id: 'j1', projectId: cp.id, type: 'automation.run', params: {automation: 'aaaa1111'}});
+  const [ran] = finished();
+  assert.deepEqual([ran.url, ran.status], ['/api/motor/jobs/j1/finish', 'done']);
+  const runId = (ran.result as {run: string}).run;
+  // This project has no Mi cuenta set up: the step fails, and the account learns it.
+  const reported = () => fake.log.filter((l) => l.url === '/api/motor/automation-runs').map((l) => l.body as {projectId: string; run: {id: string; state: string}});
+  await until(() => reported().some((r) => r.run.id === runId && r.run.state === 'error'));
+  assert.equal(reported()[0].projectId, cp.id);
+  for (const [job, why] of [
+    [{id: 'j2', projectId: randomUUID(), type: 'automation.run', params: {automation: 'aaaa1111'}}, /no está en este equipo/],
+    [{id: 'j3', projectId: cp.id, type: 'shell.exec', params: {cmd: 'rm -rf /'}}, /no existe/],
+    [{id: 'j4', projectId: cp.id, type: 'automation.run', params: {automation: '../x'}}, /no es válida/],
+    [{id: 'j5', projectId: cp.id, type: 'automation.run', params: {automation: 'bbbb2222'}}, /no existe/],
+  ] as const) {
+    await jobs.runJob(job as never);
+    const f = finished().at(-1)!;
+    assert.equal(f.status, 'error', job.id);
+    assert.match((f.result as {error: string}).error, why);
+  }
+});
+
 test('changes in a video an agent is working on stay as pending, not as synced', async () => {
   write(A, 'videos/v/a.txt', 'x');
   queue.runNow(idA, {scope: 'full'});
