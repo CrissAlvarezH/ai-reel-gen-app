@@ -29,7 +29,7 @@ test('it reports how it goes, stops it when asked, and ends with its error', asy
   let stopped = 0;
   cloud.motorApi.progress = async (_id, progress) => (sent.push(progress), {cancel});
   const w = background('no encontró nada');
-  const out = jobs.follow(JOB, w, () => void (stopped++, w.end(null)));
+  const out = jobs.follow(JOB, jobs.researchFollowing(w), () => void (stopped++, w.end(null)));
   await new Promise((r) => setTimeout(r, 20));
   w.step();
   await new Promise((r) => setTimeout(r, 20));
@@ -41,7 +41,7 @@ test('it reports how it goes, stops it when asked, and ends with its error', asy
 
   cancel = false;
   const failing = background('falta la clave de Apify');
-  const out2 = jobs.follow(JOB, failing, () => {});
+  const out2 = jobs.follow(JOB, jobs.researchFollowing(failing), () => {});
   failing.end();
   await assert.rejects(out2, /falta la clave de Apify/);
   assert.deepEqual(await jobs.follow(JOB, null, () => {}), {ok: true}, 'nothing in the background: done');

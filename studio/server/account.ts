@@ -76,6 +76,9 @@ export function reset() {
   refreshing.clear();
 }
 
+// Whether Mi cuenta is doing something now (a download, an analysis, numbers being read again).
+export const active = () => !!(jobs.size || run || busy.size || refreshing.size);
+
 export const username = () => {
   const u = readJson<{username?: string}>(CONFIG_FILE())?.username;
   return typeof u === 'string' && insp.USER.test(u) ? u : null;

@@ -2,7 +2,8 @@
 // the parameters each one takes. The account checks a job before queueing it and the motor checks it again before
 // running it (server/motor-jobs.ts), with these same rules (the cloud copies shared/docs/ as it is). There is no job
 // that runs a command or a free prompt: an automation's prompts are his, synced as a document.
-import {MAX_ACCOUNT_REELS, RESEARCH_MAX_ANALYSE} from '../types.ts';
+import {MAX_ACCOUNT_REELS, MAX_ANALYSIS_SECONDS, RESEARCH_MAX_ANALYSE} from '../types.ts';
+import {CODE as REEL_CODE, USER as IG_USER} from './inspiration.ts';
 import {ID as RESEARCH_ID, KEY as RESEARCH_KEY} from './research.ts';
 import {bad} from './errors.ts';
 
@@ -35,6 +36,28 @@ function analyse(p: Record<string, unknown>) {
   return {research: research(p.research), top};
 }
 
+const igUser = (v: unknown) => {
+  if (typeof v !== 'string' || !IG_USER.test(v)) throw bad('la cuenta no es válida');
+  return v;
+};
+const reelCode = (v: unknown) => {
+  if (typeof v !== 'string' || !REEL_CODE.test(v)) throw bad('el reel no es válido');
+  return v;
+};
+const onReel = (p: Record<string, unknown>) => ({account: igUser(p.account), code: reelCode(p.code)});
+// "Analizar…" of an account, "Procesar" of loose videos, Destacados' "Analizar" (codes): as the app's processAccount takes them.
+function processParams(p: Record<string, unknown>) {
+  const out: Record<string, unknown> = {account: igUser(p.account), reanalyse: p.reanalyse === true};
+  if (p.codes != null) {
+    if (!Array.isArray(p.codes) || !p.codes.length || p.codes.length > MAX_ACCOUNT_REELS) throw bad('reels que no son de esta cuenta');
+    return {...out, codes: [...new Set(p.codes.map(reelCode))]};
+  }
+  if (p.limit == null) return out;
+  const maxSeconds = Number(p.maxSeconds);
+  if (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > MAX_ANALYSIS_SECONDS) throw bad(`la duración máxima para analizar es de 1 a ${MAX_ANALYSIS_SECONDS} segundos`);
+  return {...out, limit: limit(p.limit), maxSeconds, fetch: p.fetch === true};
+}
+
 type Spec = {
   params: (raw: Record<string, unknown>) => Record<string, unknown>;
   // ask: the web waits for its answer (a question only his computer can answer, such as what a download would cost);
@@ -55,6 +78,21 @@ export const JOBS = {
       return {input, limit: limit(p.limit ?? 30), ...(kind ? {kind} : {})};
     },
   },
+  // Inspiración: downloading (charged) only after the page showed what it would cost; processing and analysing (his
+  // agent's subscription) in the background, which his computer reports until it's done.
+  'inspiration.add': {
+    params: (p) => {
+      const input = typeof p.input === 'string' ? p.input.slice(0, 5000) : '';
+      const n = Number(p.limit ?? 30);
+      if (!Number.isInteger(n) || n < 1 || n > 500) throw bad('de 1 a 500 reels');
+      const kind = p.kind === 'account' || p.kind === 'video' ? p.kind : undefined;
+      return {input, limit: n, ...(kind ? {kind} : {}), refresh: p.refresh === true};
+    },
+  },
+  'inspiration.process': {params: processParams},
+  'inspiration.analyse': {params: onReel},
+  'inspiration.refresh': {params: onReel},
+  'inspiration.stop': {params: (p) => ({account: igUser(p.account)})},
   // Investigación: what costs (searching) is asked for only after the page showed what it would cost (the estimate).
   // The rest runs in the background on his computer, which reports how it goes until it ends.
   'research.estimate': {ask: true, params: onResearch},
