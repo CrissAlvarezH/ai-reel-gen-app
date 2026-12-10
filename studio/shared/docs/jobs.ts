@@ -5,9 +5,11 @@
 import {MAX_ACCOUNT_REELS, MAX_ANALYSIS_SECONDS, RESEARCH_MAX_ANALYSE} from '../types.ts';
 import {CODE as REEL_CODE, USER as IG_USER} from './inspiration.ts';
 import {ID as RESEARCH_ID, KEY as RESEARCH_KEY} from './research.ts';
+import {SLUG} from './audit.ts';
 import {bad} from './errors.ts';
 
 const ID = /^[0-9a-f]{8}$/; // an automation's or a run's id (newId)
+const REPORT_ID = /^[0-9a-f]{10}$/; // an audit report's (fact-audit.ts)
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const id = (v: unknown, what: string) => {
   if (typeof v !== 'string' || !ID.test(v)) throw bad(`${what} no es válida`);
@@ -105,6 +107,19 @@ export const JOBS = {
   'inspiration.analyse': {params: onReel},
   'inspiration.refresh': {params: onReel},
   'inspiration.stop': {params: (p) => ({account: igUser(p.account)})},
+  // Auditoría: the chosen videos, each a new report (his agent's subscription), and stopping one.
+  'audit.run': {
+    params: (p) => {
+      if (!Array.isArray(p.slugs) || !p.slugs.length || p.slugs.length > 200 || !p.slugs.every((x) => typeof x === 'string' && SLUG.test(x))) throw bad('elige al menos un video');
+      return {slugs: [...new Set(p.slugs as string[])]};
+    },
+  },
+  'audit.stop': {
+    params: (p) => {
+      if (typeof p.report !== 'string' || !REPORT_ID.test(p.report)) throw bad('el reporte no es válido');
+      return {report: p.report};
+    },
+  },
   // Investigación: what costs (searching) is asked for only after the page showed what it would cost (the estimate).
   // The rest runs in the background on his computer, which reports how it goes until it ends.
   'research.estimate': {ask: true, params: onResearch},

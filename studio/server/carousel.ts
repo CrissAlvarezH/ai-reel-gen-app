@@ -18,12 +18,13 @@ import type {CarouselDetail, CarouselSlide, CarouselSlideEntry, CarouselVersion,
 import {readJson, writeJson} from './platform.ts';
 import {VIDEOS} from './workspace.ts';
 import {createdOf} from './created.ts';
+import {SLIDE_ID, scriptOf, slidesOf} from '../shared/docs/audit.ts';
 
 export const KIND_FILE = 'kind.txt';
 export const MANIFEST = 'carousel.json';
 export const WIDTH = 1080;
 export const HEIGHT = 1350;
-export const SLIDE_ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
+export {SLIDE_ID};
 export const MAX_SLIDES = 10; // the most Instagram's API publishes in a carousel (its app takes 20)
 
 const httpError = (status: number, message: string) => Object.assign(new Error(message), {status});
@@ -60,15 +61,7 @@ const clean = (s: unknown, max: number) => (typeof s === 'string' ? s.slice(0, m
 // What carousel.json says, made safe to use: unknown fields dropped, bad or repeated ids left out.
 export function manifestIn(dir: string): Manifest {
   const raw = readJson<{width?: unknown; height?: unknown; slides?: unknown}>(path.join(dir, MANIFEST)) ?? {};
-  const seen = new Set<string>();
-  const slides = (Array.isArray(raw.slides) ? raw.slides : []).flatMap((x): CarouselSlideEntry[] => {
-    const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
-    const id = typeof o.id === 'string' ? o.id : '';
-    if (!SLIDE_ID.test(id) || seen.has(id)) return [];
-    seen.add(id);
-    const notes = clean(o.notes, 2000);
-    return [{id, title: clean(o.title, 200), text: clean(o.text, 4000), ...(notes ? {notes} : {})}];
-  });
+  const slides = slidesOf(raw);
   const size = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 240 && v <= 4096 ? Math.round(v) : d);
   return {width: size(raw.width, WIDTH), height: size(raw.height, HEIGHT), slides};
 }
@@ -379,10 +372,7 @@ export function exportVersion(slug: string, name: unknown) {
 
 // The carousel's text, one line per slide, for the audit (fact-audit.ts) and the agent: "Lámina 2 (id): text".
 // Slides without text are left out, keeping each one's real number.
-export function scriptOf(slides: CarouselSlideEntry[]) {
-  const line = (t: string) => t.replace(/\s+/g, ' ').trim();
-  return slides.flatMap((s, i) => (s.text.trim() ? [`Lámina ${i + 1} (${s.id}${line(s.title) ? `, «${line(s.title)}»` : ''}): ${line(s.text)}`] : [])).join('\n');
-}
+export {scriptOf};
 
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9%$.,]+/g, ' ').trim();
 // The slide a claim quoted from scriptOf() is on: the one named in it, else the one whose text shares most of its words.

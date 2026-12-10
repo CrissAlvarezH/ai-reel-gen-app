@@ -18,21 +18,20 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type {FactAuditSettings, FactAuditVideo, FactAuditView, FactFinding, FactReport, FactReportState, FactReviewer, FactSource, FactVerdict} from '../shared/types.ts';
+import type {FactAuditSettings, FactAuditView, FactFinding, FactReport, FactReviewer, FactSource, FactVerdict} from '../shared/types.ts';
 import {agentCli} from './agent.ts';
 import {parseJson} from './audience.ts';
 import {getProfile} from './config.ts';
 import {readJson, writeJson} from './platform.ts';
 import {httpError, isPlaceholder, listSlugs, title, validSlug} from './reels.ts';
-import {arr, hash, modelOptions, obj, str} from './script-check.ts';
+import {arr, hash, obj, str} from './script-check.ts';
 import {PROJECT, ROOT, listProjects, projectDir, rel, withProject} from './workspace.ts';
 import {runsElsewhere} from './cloud.ts';
 import {MANIFEST, kindIn, manifestIn, scriptOf, slideOfClaim} from './carousel.ts';
+import * as rules from '../shared/docs/audit.ts';
 
-type Store = {settings: FactAuditSettings; reports: FactReport[]; seen: Record<string, string>};
-const DEFAULTS: FactAuditSettings = {auto: false, prompt: '', model: '', effort: 'high'};
-const KEEP = 300;
-const MAX_PROMPT = 8000;
+type Store = rules.Store;
+const KEEP = rules.KEEP;
 const STABLE = 3 * 60_000;
 const REVIEW_TIMEOUT = 15 * 60_000;
 const MERGE_TIMEOUT = 6 * 60_000;
@@ -51,7 +50,7 @@ function readScript(project: string, slug: string): string {
 }
 // What counts as a change: the words. A carousel's slide numbers, ids and titles are left out, so reordering or renaming
 // slides doesn't call for a new audit (a video's narration has no such prefix: its hash is as before).
-const textHash = (script: string) => hash(script.split('\n').map((l) => l.replace(/^L[áa]mina \d+ \([a-z0-9-]+(?:, «.*?»)?\): /, '')).join('\n'));
+const textHash = (script: string) => hash(rules.hashable(script));
 // The slide a finding is on, from the report's own text (ids as they were when it ran: a later reorder doesn't move it).
 function slideOf(r: FactReport, claim: string) {
   const slides: {id: string; title: string; text: string}[] = [];
@@ -66,10 +65,9 @@ const what = (r: FactReport) => (r.kind === 'carousel' ? 'the text of an Instagr
 // settings and no reports over it.
 const read = (project: string): Store => {
   const file = fileOf(project);
-  const raw = readJson<Partial<Store>>(file);
+  const raw = readJson<unknown>(file);
   if (fs.existsSync(file) && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw httpError(500, `no se puede leer ${rel(file)}: arréglalo o bórralo`);
-  const s = raw ?? {};
-  return {settings: {...DEFAULTS, ...s.settings}, reports: Array.isArray(s.reports) ? s.reports : [], seen: s.seen && typeof s.seen === 'object' ? s.seen : {}};
+  return rules.readStore(raw ?? undefined);
 };
 function change<T>(project: string, fn: (s: Store) => T): T {
   const s = read(project);
@@ -196,15 +194,11 @@ const update = (project: string, id: string, fn: (r: FactReport) => void) =>
   });
 const reviewer = (project: string, id: string, n: number, patch: Partial<FactReviewer>) => update(project, id, (r) => Object.assign(r.reviewers[n - 1], patch));
 
-// The model chosen for this project, if the agent in Ajustes still offers it ('' otherwise: the smart tier).
-const modelFor = (s: FactAuditSettings) => (s.model && agentCli.models().some((m) => m.id === s.model) ? s.model : '');
-// Its reasoning effort, if that model has it ('' otherwise: the CLI's own; OpenCode has none).
-const effortFor = (s: FactAuditSettings) => {
-  const efforts = agentCli.models().find((m) => m.id === modelFor(s))?.efforts ?? [];
-  return efforts.includes(s.effort) ? s.effort : efforts.includes(DEFAULTS.effort) ? DEFAULTS.effort : '';
-};
-// The models a review can run on, with their efforts.
-const modelsWithEfforts = () => modelOptions().map((m) => ({...m, efforts: agentCli.models().find((x) => x.id === m.id)?.efforts ?? []}));
+// The models a review can run on, with their efforts; the one chosen for this project if the agent in Ajustes still
+// offers it ('' otherwise: the smart tier), and its effort if that model has it ('' otherwise: the CLI's own).
+const modelsWithEfforts = () => rules.modelOptions(agentCli.id, agentCli.models().map((m) => ({id: m.id, label: m.label, efforts: m.efforts ?? []})));
+const modelFor = (s: FactAuditSettings) => rules.modelFor(s, modelsWithEfforts());
+const effortFor = (s: FactAuditSettings) => rules.effortFor(s, modelsWithEfforts());
 
 async function audit(job: Job, signal: AbortSignal) {
   const s = read(job.project);
@@ -326,63 +320,28 @@ const lastScript = (slug: string) => {
 
 export function view(): FactAuditView {
   const s = read(PROJECT);
-  const scripts = new Map(listSlugs().map((slug) => [slug, lastScript(slug)]));
-  const reports = s.reports
-    .map((r) => {
-      const cut = (r.status === 'running' || r.status === 'queued') && !busy(PROJECT, r.id);
-      const script = scripts.get(r.slug);
-      return {...r, status: cut ? ('interrupted' as const) : r.status, stale: script !== undefined && !!script && textHash(script) !== r.scriptHash};
-    })
-    .reverse();
-  const videos: FactAuditVideo[] = [...scripts].map(([slug, script]) => {
-    const last = reports.find((r) => r.slug === slug && r.status === 'done');
+  const videos = listSlugs().map((slug): rules.VideoInfo => {
+    const script = lastScript(slug);
     let updated = 0;
     try {
       updated = fs.statSync(scriptFile(PROJECT, slug)).mtimeMs;
     } catch {
       /* no script */
     }
-    return {
-      slug,
-      ...(isCarouselIn(PROJECT, slug) ? {kind: 'carousel' as const} : {}),
-      title: title(slug) ?? slug,
-      script: !!script && !isPlaceholder(slug, script),
-      updated: Math.round(updated),
-      lastAudit: last?.finished ?? null,
-      stale: !!last && textHash(script) !== last.scriptHash,
-      busy: reports.some((r) => r.slug === slug && (r.status === 'queued' || r.status === 'running')),
-    };
+    return {slug, ...(isCarouselIn(PROJECT, slug) ? {kind: 'carousel' as const} : {}), title: title(slug) ?? slug, script, placeholder: !!script && isPlaceholder(slug, script), updated};
   });
-  videos.sort((a, b) => b.updated - a.updated);
-  return {settings: {...s.settings, model: modelFor(s.settings), effort: effortFor(s.settings)}, agent: agentCli.label, models: modelsWithEfforts(), videos, reports};
+  return rules.view(s, videos, (id) => busy(PROJECT, id), textHash, agentCli.label, modelsWithEfforts());
 }
 
 export function setSettings(input: unknown) {
-  const i = obj(input);
-  change(PROJECT, (s) => {
-    if (typeof i.prompt === 'string') {
-      if (i.prompt.length > MAX_PROMPT) throw httpError(400, `las instrucciones caben en ${MAX_PROMPT} caracteres`);
-      s.settings.prompt = i.prompt.trim();
-    }
-    if (typeof i.model === 'string') {
-      if (!modelOptions().some((m) => m.id === i.model)) throw httpError(400, `${agentCli.label} no tiene ese modelo`);
-      s.settings.model = i.model;
-    }
-    if (typeof i.effort === 'string') {
-      const efforts = modelsWithEfforts().find((m) => m.id === modelFor(s.settings))?.efforts ?? [];
-      if (!efforts.includes(i.effort)) throw httpError(400, 'ese modelo no tiene ese nivel de esfuerzo');
-      s.settings.effort = i.effort;
-    }
-    if (typeof i.auto === 'boolean' && i.auto !== s.settings.auto) {
-      s.settings.auto = i.auto;
-      // From now on: the scripts there already are count as seen.
-      if (i.auto)
-        for (const slug of listSlugs()) {
-          const script = lastScript(slug);
-          if (script) s.seen[slug] = textHash(script);
-        }
-    }
-  });
+  change(PROJECT, (s) =>
+    rules.setSettings(s, input, agentCli.label, modelsWithEfforts(), () =>
+      Object.fromEntries(listSlugs().flatMap((slug) => {
+        const script = lastScript(slug);
+        return script ? [[slug, textHash(script)]] : [];
+      })),
+    ),
+  );
   return view();
 }
 
@@ -404,14 +363,8 @@ export function start(slugs: unknown) {
   return view();
 }
 
-const STATES: FactReportState[] = ['open', 'resolved', 'archived'];
 export function setState(id: string, state: unknown) {
-  if (!STATES.includes(state as FactReportState)) throw httpError(400, 'ese estado no existe');
-  change(PROJECT, (s) => {
-    const r = s.reports.find((x) => x.id === id);
-    if (!r) throw httpError(404, 'ese reporte no existe');
-    r.state = state as FactReportState;
-  });
+  change(PROJECT, (s) => rules.setState(s, id, state));
   return view();
 }
 
@@ -429,16 +382,16 @@ export function stop(id: string) {
 }
 
 export function remove(id: string) {
-  if (busy(PROJECT, id)) throw httpError(409, 'está en marcha: detenla antes de borrarla');
-  change(PROJECT, (s) => {
-    const n = s.reports.length;
-    s.reports = s.reports.filter((r) => r.id !== id);
-    if (s.reports.length === n) throw httpError(404, 'ese reporte no existe');
-  });
+  change(PROJECT, (s) => rules.remove(s, id, busy(PROJECT, id)));
   return view();
 }
 
 export const runningIn = (project: string) => current?.project === project || queue.some((j) => j.project === project);
+// Every one of this project's, waiting or running (the web asked to stop the job that started them).
+export function stopIn(project: string) {
+  for (const j of queue.filter((x) => x.project === project)) stop(j.id);
+  if (current?.project === project) current.ctrl.abort();
+}
 export function stopAll() {
   queue.length = 0;
   current?.ctrl.abort();
