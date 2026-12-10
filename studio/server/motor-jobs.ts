@@ -160,10 +160,10 @@ const inVideo = (fn: (slug: string, p: Record<string, unknown>) => unknown) => a
   return out ?? {ok: true};
 };
 // Renderizar un carrusel: the job lasts as long as the render; the page sees it with the carousel's data.
-const rendering = (project: string, slug: string): Following => {
+const rendering = (project: string, slug: string, note: unknown): Following => {
   let end!: (error: string | null) => void;
   const done = new Promise<string | null>((r) => (end = r));
-  withProject(project, () => edits.renderCarousel(slug, 'desde la web', (r) => end(r.ok ? null : (r.error ?? 'falló el render'))));
+  withProject(project, () => edits.renderCarousel(slug, typeof note === 'string' && note ? note : 'desde la web', (r) => end(r.ok ? null : (r.error ?? 'falló el render'))));
   void library.reportNow(project);
   return {report: () => ({text: 'renderizando', data: null}), done: done.finally(() => void library.reportNow(project))};
 };
@@ -180,7 +180,7 @@ const HANDLERS: Record<JobType, Handler> = {
   }),
   'carousel.render': (project, p, job) => {
     if (!withProject(project, () => carousel.isCarousel(p.slug as string))) throw Object.assign(new Error('ese carrusel no existe en este equipo'), {status: 404});
-    return follow(job, rendering(project, p.slug as string), () => {});
+    return follow(job, rendering(project, p.slug as string, p.note), () => {});
   },
   // The review answers when the agent is done; its result is in the video's folder, which goes up right after.
   'check.run': async (project, p, job) => {
