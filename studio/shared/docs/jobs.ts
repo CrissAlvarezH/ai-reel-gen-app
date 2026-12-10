@@ -70,6 +70,18 @@ export const JOBS = {
   'automation.stop': {params: (p) => ({run: id(p.run, 'la ejecución')})},
   'account.estimate': {ask: true, params: (p) => ({limit: limit(p.limit)})},
   'account.refreshCost': {ask: true, params: () => ({})},
+  // Mi cuenta: downloading its newest reels and reading one's numbers again (charged, after the page showed what it
+  // would cost); "Analizar" (those reels, or all not analysed yet) with his agent, and stopping it.
+  'account.fetch': {params: (p) => ({limit: limit(p.limit)})},
+  'account.refresh': {params: (p) => ({code: reelCode(p.code)})},
+  'account.analyse': {
+    params: (p) => {
+      if (p.all === true) return {all: true};
+      if (!Array.isArray(p.codes) || !p.codes.length || p.codes.length > MAX_ACCOUNT_REELS) throw bad('elige los reels que quieres analizar');
+      return {codes: [...new Set(p.codes.map(reelCode))]};
+    },
+  },
+  'account.stop': {params: () => ({})},
   'inspiration.estimate': {
     ask: true,
     params: (p) => {

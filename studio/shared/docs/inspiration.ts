@@ -95,8 +95,8 @@ export function reelView(u: string, c: string, f: ReelFiles, med: number | null,
 
 /* ───── The table ───── */
 
-const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+export const norm = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+export const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 // What the table filters and orders on, of one reel (the index's insp_reels row).
 export type IndexRow = InspirationRow & {followed: boolean; caption: string; cta: string | null; beats: string[]; search: string; saved: 'pending' | 'processed' | 'ready' | 'error'};
@@ -180,7 +180,7 @@ export function listQuery(scope: string, raw: Record<string, unknown>): ListQuer
   };
 }
 
-const inDuration = (d: number | null, k: (typeof DURATIONS)[number]) => d != null && {short: d < 30, mid: d >= 30 && d < 60, long: d >= 60 && d < 90, xl: d >= 90}[k];
+export const inDuration = (d: number | null, k: (typeof DURATIONS)[number]) => d != null && {short: d < 30, mid: d >= 30 && d < 60, long: d >= 60 && d < 90, xl: d >= 90}[k];
 
 // One page of the table, as the index answers it: busy overlays what's running now on each reel's saved state.
 export function list(all: IndexRow[], q: ListQuery, busy: (account: string, code: string) => Busy | undefined = () => undefined, now = Date.now()): InspirationList {

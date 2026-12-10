@@ -20,6 +20,7 @@ import {readJson, writeJson as writeJsonFile} from './platform.ts';
 import {getKey} from './settings.ts';
 import {httpError} from './reels.ts';
 import * as insp from './inspiration.ts';
+import * as rules from '../shared/docs/account.ts';
 import {agentCli} from './agent.ts';
 import {authorName, getProfile} from './config.ts';
 import {transcriberReady} from './requirements.ts';
@@ -78,6 +79,14 @@ export function reset() {
 
 // Whether Mi cuenta is doing something now (a download, an analysis, numbers being read again).
 export const active = () => !!(jobs.size || run || busy.size || refreshing.size);
+// What its analysis is doing in the open project now (for the motor to tell the web): the run, each reel's state.
+export function activity() {
+  const u = username();
+  const reels: Record<string, 'queued' | 'processing' | 'analyzing'> = {};
+  for (const [k, b] of busy) if (u && k.startsWith(`${u}/`)) reels[k.slice(u.length + 1)] = b;
+  return {analysis: run && {done: run.done, total: run.total, started: run.started}, busy: reels};
+}
+export const analysing = () => !!run || busy.size > 0;
 
 export const username = () => {
   const u = readJson<{username?: string}>(CONFIG_FILE())?.username;
@@ -285,20 +294,7 @@ export function refreshProject(project: string, limitIn: unknown) {
 export function list(raw: Record<string, unknown>): OwnReelList {
   const u = username();
   if (!u) return {rows: [], total: 0};
-  const n = (k: string) => (Number.isFinite(Number(raw[k])) && Number(raw[k]) > 0 ? Number(raw[k]) : undefined);
-  const dur = db.DURATIONS.find((d) => d === raw.dur);
-  const state = (['ready', 'unanalysed', 'error'] as const).find((x) => x === raw.state);
-  const res = index.ownList(PROJECT, u, {
-    q: typeof raw.q === 'string' ? raw.q.slice(0, 200) : undefined,
-    minRatio: n('minRatio'),
-    sinceDays: n('sinceDays'),
-    dur,
-    state,
-    sort: typeof raw.sort === 'string' ? raw.sort : undefined,
-    desc: raw.desc !== 'false' && raw.desc !== false,
-    page: n('page') ?? 0,
-    size: n('size') ?? 10,
-  });
+  const res = index.ownList(PROJECT, u, rules.listQuery(raw));
   return {...res, rows: res.rows.map((r) => live(u, r))};
 }
 
@@ -309,15 +305,12 @@ export function reel(c: string): OwnReelCard {
   const r = u && CODE.test(c) ? index.ownReel(PROJECT, u, c) : null;
   if (!u || !r) throw httpError(404, 'reel no encontrado');
   const d = reelDir(u, c);
-  const meta = readJson<Record<string, unknown>>(path.join(d, 'meta.json'));
-  return {
-    reel: live(u, r.reel),
-    rank: r.rank,
-    meta: meta && typeof meta === 'object' ? insp.metaFields(meta) : null,
+  return rules.card(live(u, r.reel), r.rank, {
+    meta: readJson<Record<string, unknown>>(path.join(d, 'meta.json')),
     transcript: readJson<ReelTranscript>(path.join(d, 'transcript.json')),
     analysis: readJson<ReelAnalysis>(path.join(d, 'analysis.json')),
-    files: {hook: fs.existsSync(path.join(d, 'hook.jpg')), sheets: sheetsOf(d)},
-  };
+    files: new Set(fs.existsSync(d) ? fs.readdirSync(d) : []),
+  });
 }
 
 // An account's picture and a reel's cover, for the page.

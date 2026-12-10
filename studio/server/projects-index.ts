@@ -13,6 +13,7 @@ import {CREATED, createdOf} from './created.ts';
 import {kindIn, manifestIn} from './carousel.ts';
 import {register, read as readIndex, dirs, mtime, median, norm, strs, json, row, words, since, durationWhere, type DB, type DURATIONS} from './db.ts';
 import type {CloudReelMetrics, InspirationProfile, OwnReel, PostedReel, ReelAnalysis, ReelTranscript} from '../shared/types.ts';
+import * as ownRules from '../shared/docs/account.ts';
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const USER = /^[a-z0-9._]{1,30}$/;
@@ -253,24 +254,17 @@ function syncAccounts(d: DB, ids: string[], configured: Map<string, string | nul
         const an = readJson<ReelAnalysis>(path.join(rd, 'analysis.json'));
         const t = readJson<ReelTranscript>(path.join(rd, 'transcript.json'));
         const ins = readJson<InsightsFile>(path.join(rd, 'insights.json'));
-        const m = ins?.metrics;
-        const avgWatch = typeof m?.avgWatchMs === 'number' ? m.avgWatchMs / 1000 : null;
-        const state = r.error ? 'error' : an ? 'ready' : t && mtime(path.join(rd, 'hook.jpg')) ? 'processed' : 'pending';
+        const o = ownRules.ownRow(c, {reel: r, analysis: an, transcript: t, insights: ins, hashtags, files: new Set(ls(rd))});
         const visuals = strs(an?.visuals);
         const takeaways = strs(an?.takeaways);
         const structure = Array.isArray(an?.structure) ? an.structure : [];
-        const search = norm(
-          [r.caption, ...hashtags.map((h) => `#${h}`), r.music, t?.text, an?.topic, an?.hook?.text, an?.hook?.visual, an?.hook?.why, an?.cta, ...visuals, ...takeaways, ...structure.map((s) => s.summary)]
-            .filter(Boolean)
-            .join('\n'),
-        );
         upsert.run(
           ...row([
-            id, u, c, r.url ?? `https://www.instagram.com/reel/${c}/`, r.caption ?? '', r.posted, r.views, r.likes, r.comments, r.duration, r.music, null,
-            r.views ? ((r.likes ?? 0) + (r.comments ?? 0)) / r.views : null, r.metricsAt, r.added, json(hashtags), mtime(path.join(rd, 'thumb.jpg')) ? 1 : 0, prev,
-            state, r.error ?? null, t?.language ?? null, t?.words ?? null, t?.wps ?? null, t?.noAudio ? 1 : 0, t?.text ?? null,
+            id, u, c, o.url, o.caption, r.posted, r.views, r.likes, r.comments, r.duration, r.music, null,
+            o.engagement, r.metricsAt, r.added, json(hashtags), o.thumb ? 1 : 0, prev,
+            o.state, o.error, t?.language ?? null, t?.words ?? null, t?.wps ?? null, t?.noAudio ? 1 : 0, t?.text ?? null,
             an?.topic ?? null, an?.hook?.text ?? null, an?.hook?.visual ?? null, an?.hook?.why ?? null, an?.cta ?? null, json(visuals), json(takeaways), an?.at ?? null, sheets,
-            m?.saves ?? null, m?.shares ?? null, m?.reach ?? null, avgWatch, avgWatch != null && r.duration ? avgWatch / r.duration : null, m?.skipRate ?? null, ins?.at ?? null, search, sig,
+            o.saves, o.shares, o.reach, o.avgWatch, o.retention, o.skipRate, ins?.at ?? null, o.search, sig,
           ]),
         );
         delBeats.run(id, u, c);
