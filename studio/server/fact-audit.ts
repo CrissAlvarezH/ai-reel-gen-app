@@ -399,48 +399,67 @@ export function stopAll() {
 
 /* ───── Automatic ───── */
 
+// The videos of a project whose script changed since the automatic audit last saw it and hasn't changed for `stable`
+// (the agent has finished saving it), each with that script's hash. None if the project doesn't have it on.
+export function dueIn(project: string, stable = STABLE): {slug: string; hash: string}[] {
+  let s: Store;
+  try {
+    s = read(project);
+  } catch {
+    return [];
+  }
+  if (!s.settings.auto) return [];
+  let slugs: string[] = [];
+  try {
+    slugs = fs.readdirSync(path.join(projectDir(project), 'videos')).filter(validSlug);
+  } catch {
+    return [];
+  }
+  return slugs.flatMap((slug) => {
+    try {
+      const st = fs.statSync(scriptFile(project, slug));
+      const script = readScript(project, slug);
+      const h = script ? textHash(script) : '';
+      return h && s.seen[slug] !== h && Date.now() - st.mtimeMs >= stable && !s.reports.some((r) => r.slug === slug && busy(project, r.id)) ? [{slug, hash: h}] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// Each of them a report of the automatic audit; a placeholder is only marked seen, so it isn't looked at again until
+// it changes.
+function queueAuto(project: string, due: string[]) {
+  if (!due.length) return;
+  change(project, (st) => {
+    for (const slug of due)
+      if (!enqueue(project, st, slug, 'auto')) {
+        try {
+          st.seen[slug] = textHash(readScript(project, slug));
+        } catch {
+          /* gone */
+        }
+      }
+  });
+  void pump();
+}
+
 function scan() {
   if (!ROOT) return;
   for (const p of listProjects()) {
     if (runsElsewhere(projectDir(p.id))) continue; // the automatic audit runs on one computer only
-    let s: Store;
-    try {
-      s = read(p.id);
-    } catch {
-      continue;
-    }
-    if (!s.settings.auto) continue;
-    const dir = path.join(projectDir(p.id), 'videos');
-    let slugs: string[] = [];
-    try {
-      slugs = fs.readdirSync(dir).filter(validSlug);
-    } catch {
-      continue;
-    }
-    const due = slugs.filter((slug) => {
-      try {
-        const st = fs.statSync(scriptFile(p.id, slug));
-        const script = readScript(p.id, slug);
-        return !!script && s.seen[slug] !== textHash(script) && Date.now() - st.mtimeMs >= STABLE && !s.reports.some((r) => r.slug === slug && busy(p.id, r.id));
-      } catch {
-        return false;
-      }
-    });
-    if (!due.length) continue;
-    change(p.id, (st) => {
-      for (const slug of due)
-        if (!enqueue(p.id, st, slug, 'auto')) {
-          // A placeholder: seen, so it isn't looked at again until it changes.
-          try {
-            st.seen[slug] = textHash(readScript(p.id, slug));
-          } catch {
-            /* gone */
-          }
-        }
-    });
-    void pump();
+    queueAuto(p.id, dueIn(p.id).map((d) => d.slug));
   }
 }
+
+// The central motor doesn't scan on its own: it tells the account what's due (autoDue) and the account queues an
+// audit.run with auto for it, with its owner's credits and turn (the cloud's services/automation-schedule.ts). When it
+// runs, those still due (a newer script of the same video too) get their report.
+export function startAuto(project: string, slugs: string[]) {
+  const due = new Set(dueIn(project, 0).map((d) => d.slug));
+  queueAuto(project, slugs.filter((x) => due.has(x)));
+}
+export const autoDue = () => (ROOT ? listProjects().flatMap((p) => (runsElsewhere(projectDir(p.id)) ? [] : [{project: p.id, due: dueIn(p.id)}])).filter((x) => x.due.length) : []);
 let timer: NodeJS.Timeout | undefined;
 export function startScanner() {
   clearInterval(timer);

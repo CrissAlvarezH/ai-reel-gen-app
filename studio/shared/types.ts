@@ -809,8 +809,10 @@ export const MAX_ANALYSIS_SECONDS = 180; // the longest reel an account's "Anali
 // sources: an agent extracts what's new from Fuentes de información (those ids; none: every active one), on its CLI like an agent step.
 export type AutomationStep = {type: 'agent'; prompt: string; agent?: string; model?: string; effort?: string} | {type: 'sources'; sources: string[]; agent?: string; model?: string; effort?: string} | {type: 'account'; limit: number} | {type: 'post'; code: string; label: string} | {type: 'external'; username: string; limit: number}; // username ALL_EXTERNAL: every scanned account of the project when it runs
 export const ALL_EXTERNAL = '*';
-export type Automation = {id: string; name: string; cron: string; enabled: boolean; steps: AutomationStep[]; created: number};
-export type AutomationInput = Pick<Automation, 'name' | 'cron' | 'enabled' | 'steps'>;
+// tz: the time zone its cron is in (IANA), the one of whoever saved it last; absent: the computer that runs it (one saved
+// before there were zones).
+export type Automation = {id: string; name: string; cron: string; tz?: string; enabled: boolean; steps: AutomationStep[]; created: number};
+export type AutomationInput = Pick<Automation, 'name' | 'cron' | 'tz' | 'enabled' | 'steps'>;
 // interrupted: the studio closed while it was running.
 export type AutomationRunState = 'running' | 'done' | 'error' | 'stopped' | 'interrupted';
 // A step as it was when the run started. chat: its conversation (an agent's, once started). summary: what it ended up saying or doing.
@@ -832,7 +834,8 @@ export type MemoryEntry = {id: string; kind: MemoryKind; text: string; key?: str
 export type MemoryInput = {kind?: unknown; text?: unknown; key?: unknown; pinned?: unknown; closed?: unknown};
 // entries: newest first.
 export type AutomationMemory = {entries: MemoryEntry[]};
-export type AutomationsView = { project: string; elsewhere: boolean;automations: (Automation & {running: boolean})[]; runs: AutomationRun[]};
+// cloud: the project runs on Reel Studio en la nube (the central motor), not on a computer of his (the web says so).
+export type AutomationsView = { project: string; elsewhere: boolean; cloud?: boolean; automations: (Automation & {running: boolean})[]; runs: AutomationRun[]};
 
 /* ───── Fuentes de información (projects/<id>/sources/) ───── */
 

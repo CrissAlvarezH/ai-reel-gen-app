@@ -893,8 +893,8 @@ process.env.REEL_STUDIO_URL = `http://${HOST === '0.0.0.0' || HOST === '::' ? '1
 if (MOTOR) syncQueue.timing.groupWait = MOTOR_TIMING.groupWait;
 server.listen(PORT, HOST, () => {
   console.log(MOTOR ? `Reel Studio (motor${workspace.CENTRAL ? ' central' : ''}, sin interfaz) → http://${HOST}:${PORT}` : `Reel Studio → http://localhost:${PORT}`);
-  // The central motor runs only what the web asks of it, as jobs (each with its owner's keys): not the schedules or
-  // automatic audits of the projects it keeps.
+  // The central motor runs only jobs (each with its owner's keys): the account queues the schedules and automatic audits
+  // of the projects it serves when they're due (motor-jobs.ts startSchedule).
   if (!workspace.CENTRAL) automations.startScheduler(() => send({type: 'automations'}));
   if (!workspace.CENTRAL) factAudit.startScanner();
   cloud.startPing();

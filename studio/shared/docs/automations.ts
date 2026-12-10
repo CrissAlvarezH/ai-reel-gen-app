@@ -3,7 +3,7 @@
 // flows); the account's web does the same on the synced document (it copies shared/docs/ as it is). The synced document
 // has no runs: those stay on the computer that ran them.
 import crypto from 'node:crypto';
-import {nextRun} from '../cron.ts';
+import {nextRun, validZone} from '../cron.ts';
 import {ALL_EXTERNAL, MAX_ACCOUNT_REELS, type Automation, type AutomationInput, type AutomationRun, type AutomationStep} from '../types.ts';
 import {bad} from './errors.ts';
 
@@ -89,14 +89,17 @@ export const needs = (input: unknown) => {
   return {sources: has('sources'), external: has('external'), post: has('post'), agents: has('agent') || has('sources')};
 };
 
-export function clean(input: unknown, prior: AutomationStep[], ctx: StepContext): AutomationInput {
+// tz: the zone of the page that saves it (its cron is in that zone's time); none keeps the one it had (priorTz).
+export function clean(input: unknown, prior: AutomationStep[], ctx: StepContext, priorTz?: string): AutomationInput {
   const i = isObj(input) ? input : {};
   const name = typeof i.name === 'string' ? i.name.trim() : '';
   if (!name || name.length > 80) throw bad('ponle un nombre de hasta 80 caracteres');
   const cron = typeof i.cron === 'string' ? i.cron.trim().replace(/\s+/g, ' ') : '';
-  if (!nextRun(cron)) throw bad('esa expresión cron no es válida o nunca ocurre');
+  if (i.tz !== undefined && i.tz !== null && i.tz !== '' && !validZone(i.tz)) throw bad('esa zona horaria no existe');
+  const tz = validZone(i.tz) ? i.tz : priorTz;
+  if (!nextRun(cron, new Date(), tz)) throw bad('esa expresión cron no es válida o nunca ocurre');
   if (!Array.isArray(i.steps) || !i.steps.length) throw bad('añade al menos un paso');
-  return {name, cron, enabled: i.enabled !== false, steps: i.steps.map((st) => cleanStep(st, prior, ctx))};
+  return {name, cron, ...(tz ? {tz} : {}), enabled: i.enabled !== false, steps: i.steps.map((st) => cleanStep(st, prior, ctx))};
 }
 
 export const find = (s: Store, id: string) => {
@@ -116,7 +119,7 @@ export function add(s: Store, input: unknown, ctx: StepContext, now = Date.now()
 // A run going on keeps the steps it started with.
 export function edit(s: Store, id: string, input: unknown, ctx: StepContext) {
   const a = find(s, id);
-  Object.assign(a, clean(input, a.steps, ctx));
+  Object.assign(a, clean(input, a.steps, ctx, a.tz));
   return a;
 }
 

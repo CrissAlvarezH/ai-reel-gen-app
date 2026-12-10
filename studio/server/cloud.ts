@@ -671,7 +671,13 @@ export const motorApi = {
   keys: (id: string) => call<{keys: Record<string, string>; credential?: JobCredential}>(`/api/motor/jobs/${id}/keys`, {timeout: 20_000, routeIsNew: true}),
   // What a job used (the central motor's, when it ends): the account prices it and takes it from its owner's credits.
   usage: (jobId: string, events: (UsageEvent & {key: string})[]) => call<{ok: true; recorded: number}>('/api/motor/usage', {body: {jobId, events}, timeout: 20_000, routeIsNew: true}),
+  // The central motor's minute (motor-jobs.ts startSchedule): the account queues every user's automations whose time
+  // came, and the automatic audits this motor found due (audits: the account's project id and each video's script hash).
+  schedule: (audits: {projectId: string; due: {slug: string; hash: string}[]}[]) => call<{queued: number}>('/api/motor/schedule', {body: {audits}, timeout: 30_000, routeIsNew: true}),
 };
+
+// The account's id of the project in that folder, if it's linked in this account.
+export const cloudIdOf = (dir: string) => activeLink(dir)?.cloudId ?? null;
 
 // The project here that is that one of the account (linked to it, in this account).
 export function localProjectOf(cloudId: string) {
