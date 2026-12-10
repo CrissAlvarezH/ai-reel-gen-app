@@ -170,7 +170,7 @@ export async function review(ctx: Context, state: SyncState, statOnly = false): 
         local.sha256 = sha(content);
       } else {
         if (st.size > FILE_LIMIT) {
-          return refuse('pasa de 100 MB');
+          return refuse('pasa de 300 MB');
         }
         local.sha256 = await hashFile(abs);
       }

@@ -7,7 +7,7 @@ export const GROUPS: SyncGroupId[] = ['videos', 'ideas', 'settings', 'sources', 
 export const isGroup = (v: unknown): v is SyncGroupId => GROUPS.includes(v as SyncGroupId);
 
 export const DOC_LIMIT = 512 * 1024;
-export const FILE_LIMIT = 100 * 1024 * 1024;
+export const FILE_LIMIT = 300 * 1024 * 1024; // a render can weigh what Instagram takes (300 MB)
 
 export type Channel = 'project' | 'shared';
 export type Storage = 'doc' | 'blob';
@@ -21,6 +21,9 @@ const RESEARCH_DOC = /^research\/[0-9a-f]{8}\/(research\.json|videos\/[^/]+\/(re
 const RESEARCH_REEL = /^research\/[0-9a-f]{8}\/videos\/[^/]+\/(meta\.json|transcript\.json|thumb\.jpg|hook\.jpg|sheet_\d+\.jpg)$/;
 const VIDEO = /^videos\/([a-z0-9][a-z0-9-]{0,60})\/(.+)$/;
 const JUNK_FILE = /(\.pyc|\.tmp)$/i;
+// Of a video's out/, what the web shows and publishes: each render (out/<name>.mp4, not the .raw.mp4 it's made from),
+// its cover, and a carousel's versions (out/vN/: version.json and its slides). Boards and test stills stay here.
+export const RENDER = /^out\/(?:[^/]+\.mp4|miniatura\.(?:png|jpe?g|webp)|v\d+\/(?:version\.json|\d{2,3}\.png))$/i;
 
 // A path from either side, before anything else looks at it: relative, with forward slashes, in NFC, and without any
 // way out of the project. Dotfiles are never synced, which also rules out every .env*.
@@ -33,9 +36,10 @@ export function validPath(rel: unknown): rel is string {
 
 function videoFile(rest: string) {
   const parts = rest.split('/');
-  if (parts[0] === 'out' || parts[0] === 'footage') return false;
   const name = parts.at(-1)!;
   if (JUNK_FILE.test(name) || /\.raw\.mp4$/i.test(name)) return false;
+  if (parts[0] === 'out') return RENDER.test(rest);
+  if (parts[0] === 'footage') return false;
   // mix.wav is what the render plays: without it a video brought to another computer doesn't render.
   return !(parts[0] === 'public' && parts.length === 2 && ((/\.wav$/i.test(name) && name !== 'mix.wav') || name === 'footage.mp4'));
 }
@@ -75,7 +79,7 @@ export function pruned(rel: string, channel: Channel) {
   const name = parts.at(-1)!;
   if (name.startsWith('.') || name === 'node_modules' || name === '__pycache__') return true;
   if (channel === 'shared') return name === 'out';
-  return parts.length === 3 && parts[0] === 'videos' && (name === 'out' || name === 'footage');
+  return (parts.length === 3 && parts[0] === 'videos' && name === 'footage') || (parts.length === 4 && parts[2] === 'out' && !/^v\d+$/.test(name));
 }
 
 /* ───── Scopes ───── */
