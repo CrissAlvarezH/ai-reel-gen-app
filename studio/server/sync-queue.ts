@@ -1,13 +1,13 @@
 // The sync queue: what decides when server/sync.ts runs. Jobs are per project (.reel-studio/sync-queue.json), and one
-// runs at a time across all of them. The only sources are the button and the changes that matter happening on disk;
-// there is no periodic check and nothing runs on opening a project. Everything takes the project explicitly, because a
+// runs at a time across all of them. The sources are the button and the changes that matter happening on disk; only the
+// motor (server/motor.ts) adds a periodic check of the account (startPull), and nothing runs on opening a project. Everything takes the project explicitly, because a
 // job has to end in the project it started in whatever he opens meanwhile.
 import {createHash, randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import * as cloud from './cloud.ts';
-import {GROUPS, classify, covers, isGroup, parseScope, scopeKey, type Channel, type Scope} from './sync-rules.ts';
+import {GROUPS, classify, covers, isGroup, parseScope, scopeKey, videoOf, type Channel, type Scope} from './sync-rules.ts';
 import {download, docOnDisk, land, loadState, netCause, peekState, review, runCycle, saveState, target, type Context, type CycleResult, type Failure} from './sync.ts';
 import {readJson, writeJson} from './platform.ts';
 import {watchTree, type TreeWatcher} from './tree-watch.ts';
@@ -407,6 +407,57 @@ export function startSync() {
   pump();
 }
 
+/* ───── Continuous pull (the motor) ───── */
+
+// The motor (server/motor.ts) has no button to press and nobody watching: what the web or another computer changed
+// has to come down on its own. Every few seconds (startPull) it asks each linked project's account for what moved since its base, and
+// when something there is new for this computer it queues a full job, the only kind that moves the base (sync.ts §7).
+// The same rules as a cycle decide what counts: allowed and switched on here, newer than what's on disk, and not in a
+// video an agent is working on (that one waits for its turn to end, as always).
+export function remoteNews(entries: SyncEntryLike[], files: Record<string, {rev: number}>, active: ReadonlySet<SyncGroupId>, busyVideo: (slug: string) => boolean) {
+  return entries.filter((e) => {
+    const c = classify(e.path, 'project');
+    if (!c || !active.has(c.group)) return false;
+    if ((files[e.path]?.rev ?? -1) >= e.rev) return false;
+    const slug = videoOf(e.path);
+    return !(slug && busyVideo(slug));
+  });
+}
+type SyncEntryLike = {path: string; rev: number};
+
+// One page is enough to know: a big batch of news is a full job either way.
+const PULL_PAGE = 200;
+let pullTimer: NodeJS.Timeout | undefined;
+let pulling = false;
+export async function pullOnce() {
+  if (pulling || !ROOT || !cloud.signedIn()) return;
+  pulling = true;
+  try {
+    for (const {id} of listProjects()) {
+      const dir = projectDir(id);
+      if (!eligible(dir) || readQueue(dir).jobs.length || running?.project === id) continue;
+      const l = cloud.syncLink(dir)!;
+      const state = loadState(dir, 'project', l.cloudId!);
+      const page = await cloud.syncApi.changes(l.cloudId!, state.baseRev, null, PULL_PAGE);
+      // Our own commits from partial jobs come back here too (only a full one moves the base): enough of them and a
+      // full job clears them, so every check doesn't read the same page again.
+      if (remoteNews(page.entries, state.files, cloud.syncGroups(dir), (slug) => videoBusy(dir, slug)).length || page.next) enqueue(id, 'full');
+    }
+  } catch (e) {
+    const err = e as {offline?: boolean; status?: number; oldServer?: boolean};
+    // Offline or signed out is said elsewhere (the account's indicator); anything else is worth a line.
+    if (!err.offline && err.status !== 401 && !err.oldServer) console.warn('[sync] no pude revisar los cambios de la cuenta:', (e as Error).message);
+  } finally {
+    pulling = false;
+  }
+}
+export function startPull(everyMs: number) {
+  clearInterval(pullTimer);
+  void pullOnce();
+  pullTimer = setInterval(() => void pullOnce(), everyMs);
+  pullTimer.unref();
+}
+
 // Another workspace: nothing of the old one goes on.
 export function resetSync() {
   running?.ctl.abort();
@@ -418,6 +469,7 @@ export function resetSync() {
 }
 
 export function stopSync() {
+  clearInterval(pullTimer);
   stopWatching();
   clearTimeout(timer);
   running?.ctl.abort();

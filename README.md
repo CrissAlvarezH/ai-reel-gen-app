@@ -235,6 +235,17 @@ replaced), then checks Claude Code, the requirements (Node, npm, ffmpeg, Python,
 voice. It is ad-hoc signed, not notarized: on another Mac open it the first time with right click → Abrir. It
 listens only on this machine (`HOST=0.0.0.0` opens it to the network).
 
+### The motor (no UI)
+```
+cd studio && npm run motor            # the server alone: API, agents, automations, sync; no React app, no Vite
+cd studio && npm run desktop:motor    # the same from the desktop app: an icon in the menu bar, no window or Dock icon
+```
+The motor is Reel Studio for the web (`ai-reel-gen-cloud`'s `docs/web-y-motor.md`): it only listens on this machine,
+keeps every linked project in step with the account by itself (it asks what changed every 10 s and sends a settings or
+ideas change 5 s after it), and tells the account it's running every 30 s (the panel's Equipos shows it online). The
+menu bar app starts it again when it stops, writes its output to `motor.log` in the app's settings folder, and,
+installed, can open at login. Signing in and choosing the workspace are still done in the app with its window.
+
 ## Rebuild a reel's media
 Renders (`out/`), WAVs in `public/` and downloaded photos (`assets/src/`) are not committed.
 ```

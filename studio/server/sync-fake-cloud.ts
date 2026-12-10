@@ -91,6 +91,7 @@ export function fakeCloud() {
         const found = [...projects.values()].find((p) => p.kind === 'shared') ?? addProject(randomUUID(), 'shared', 'shared', 'shared');
         return send(200, {project: view(found)});
       }
+      if (url.pathname === '/api/studio/heartbeat') return send(200, {ok: true, every: 30_000});
       if (url.pathname === '/api/studio/projects') return send(200, {projects: [...projects.values()].filter((p) => p.kind === 'channel' && !p.deleted).map(view)});
       const m = /^\/api\/studio\/projects\/([^/]+)(\/sync\/(.+))?$/.exec(url.pathname);
       if (!m) return send(404, {error: 'no'});

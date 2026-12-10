@@ -1,5 +1,6 @@
 // Reel Studio: local UI over the workspace's projects and their videos (server/workspace.ts). One port serves the API, the reels' media, a websocket that
-// announces file changes, and the React app (through Vite in middleware mode).
+// announces file changes, and the React app (through Vite in middleware mode). As the motor (server/motor.ts) there is
+// no React app and no Vite: the API, the agents and the sync, for the web.
 // Runs as TypeScript directly (Node's type stripping): node server/index.ts.
 import fs from 'node:fs';
 import http from 'node:http';
@@ -7,7 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import express, {type NextFunction, type Request, type Response} from 'express';
 import {WebSocketServer} from 'ws';
-import {createServer as createVite} from 'vite';
+import type {ViteDevServer} from 'vite';
 import {ROOT, VIDEOS, listSlugs, summary, detail, carouselDetail, writeFile, validSlug, title, httpError, setStyle} from './reels.ts';
 import * as carousel from './carousel.ts';
 import * as chat from './chat.ts';
@@ -40,12 +41,13 @@ import * as db from './db.ts';
 import * as uploads from './uploads.ts';
 import * as publish from './publish.ts';
 import {coalescer, watchTree, type TreeWatcher, type TreeWatchOptions} from './tree-watch.ts';
+import {MOTOR, MOTOR_TIMING} from './motor.ts';
 import type {Agent, IdeasBoard, ServerEvent} from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 4000);
 // Listens on the local network (Cristian opens it from another Mac on his own network).
-// HOST=127.0.0.1 keeps it to this machine.
-const HOST = process.env.HOST ?? '0.0.0.0';
+// HOST=127.0.0.1 keeps it to this machine, and so does the motor unless HOST says otherwise: it has no UI to open.
+const HOST = process.env.HOST ?? (MOTOR ? '127.0.0.1' : '0.0.0.0');
 
 const app = express();
 const server = http.createServer(app);
@@ -785,7 +787,7 @@ app.get(
     openFiles: openFiles(),
     watchers: Object.fromEntries(Object.entries(watches).map(([k, w]) => [k, {dir: w.dir, mode: w.mode, state: w.state, watches: w.watches}])),
     // The live preview's (Vite): the open project's videos' src, and how many folders outside the app it watches.
-    preview: {src: served?.src ?? null, folders: Object.keys(vite.watcher.getWatched()).filter((d) => !d.startsWith(STUDIO)).length, allow: vite.config.server.fs.allow},
+    preview: vite ? {src: served?.src ?? null, folders: Object.keys(vite.watcher.getWatched()).filter((d) => !d.startsWith(STUDIO)).length, allow: vite.config.server.fs.allow} : null,
   })),
 );
 
@@ -829,7 +831,9 @@ const watchConfig = () => (
 watchConfig();
 
 const STUDIO = path.resolve(import.meta.dirname, '..');
-const vite = await createVite({
+const vite: ViteDevServer | null = MOTOR
+  ? null
+  : await (await import('vite')).createServer({
   root: STUDIO,
   // Installed, the app's folder may not be writable (opened from the .dmg, or /Applications without rights):
   // Vite's cache goes to the app's settings folder, and its config is loaded in memory ('runner'), not
@@ -843,6 +847,7 @@ const vite = await createVite({
 // The previous one's are let go: watches of every project ever opened would pile up.
 let served: {root: string; pushed: boolean; src: string} | null = null;
 function serveWorkspace() {
+  if (!vite) return;
   const allow = vite.config.server.fs.allow;
   // Another project in the same workspace keeps the workspace's permission, still ours to take back later.
   const kept = !!served?.pushed && served.root === ROOT;
@@ -863,7 +868,13 @@ serveWorkspace();
 // An /api route that doesn't exist is a mistake (a typo, the wrong method, a route from an older version): it answers
 // 404 in JSON, like the others, instead of falling through to the app's page, which an agent's curl reads as success.
 app.use('/api', (req: Req, res: Response) => void res.status(404).json({error: `no existe la ruta ${req.method} ${req.originalUrl.split('?')[0]}`}));
-app.use(vite.middlewares);
+if (vite) app.use(vite.middlewares);
+// The motor has no pages: its address answers what it is, for the desktop app and anyone checking on it.
+else
+  app.use((req: Req, res: Response) => {
+    if (req.method === 'GET' && req.path === '/') return void res.json({motor: true, workspace: workspace.ROOT || null, cloud: cloud.session()});
+    res.status(404).json({error: 'el motor no tiene interfaz: abre Reel Studio en la web'});
+  });
 
 // A new workspace (welcome page or Ajustes): stop the agents and Inspiración's work in the old one, watch the
 // new one and tell every open page to reload.
@@ -924,12 +935,15 @@ for (const a of AGENTS)
 
 // The agents' tools call this server (tools/social.py): they inherit its address.
 process.env.REEL_STUDIO_URL = `http://${HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST}:${PORT}`;
+if (MOTOR) syncQueue.timing.groupWait = MOTOR_TIMING.groupWait;
 server.listen(PORT, HOST, () => {
-  console.log(`Reel Studio → http://localhost:${PORT}`);
+  console.log(MOTOR ? `Reel Studio (motor, sin interfaz) → http://${HOST}:${PORT}` : `Reel Studio → http://localhost:${PORT}`);
   automations.startScheduler(() => send({type: 'automations'}));
   factAudit.startScanner();
   cloud.startPing();
+  cloud.startHeartbeat(MOTOR);
   syncQueue.startSync();
+  if (MOTOR) syncQueue.startPull(MOTOR_TIMING.pullEvery);
   if (HOST === '0.0.0.0') {
     const ips = Object.values(os.networkInterfaces())
       .flat()

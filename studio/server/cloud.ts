@@ -159,6 +159,31 @@ export function startPing() {
   setInterval(() => ping(false), PING_MS).unref();
 }
 
+// Tells the account this computer is running, every HEARTBEAT_MS while signed in (the panel's Equipos, and the web
+// knowing whether a motor can take work). headless: running as the motor, with no window. An account server from
+// before heartbeats answers 404: it stops asking until the studio restarts.
+const HEARTBEAT_MS = 30_000;
+const APP_VERSION = readJson<{version?: string}>(path.resolve(import.meta.dirname, '..', 'package.json'))?.version ?? null;
+export function startHeartbeat(headless: boolean) {
+  let timer: NodeJS.Timeout | undefined;
+  let old = false;
+  const beat = async () => {
+    if (old || !signedIn()) return;
+    try {
+      await call('/api/studio/heartbeat', {body: {version: APP_VERSION, headless}, timeout: 15_000, routeIsNew: true});
+    } catch (e) {
+      if ((e as {oldServer?: boolean}).oldServer) {
+        old = true;
+        clearInterval(timer);
+      }
+    }
+  };
+  void beat();
+  timer = setInterval(() => void beat(), HEARTBEAT_MS);
+  timer.unref();
+  onCloudChange(() => void beat()); // signed in just now: say so without waiting
+}
+
 // Takes the project's folder and not the open project: these run across awaits, and he may open another meanwhile.
 const instagramFile = (dir: string) => path.join(dir, 'config', 'instagram.json');
 const link = (dir: string) => readJson<Link>(instagramFile(dir));
@@ -657,8 +682,8 @@ const syncBase = (id: string) => `/api/studio/projects/${id}/sync`;
 const LONG = 120_000;
 export const syncApi = {
   state: (id: string) => call<SyncRemoteState>(`${syncBase(id)}/state`, {timeout: 20_000, routeIsNew: true}),
-  changes: (id: string, since: number, cursor: string | null) =>
-    call<{rev: number; entries: SyncEntry[]; next: string | null}>(`${syncBase(id)}/changes?since=${since}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {timeout: LONG, routeIsNew: true}),
+  changes: (id: string, since: number, cursor: string | null, limit = 1000) =>
+    call<{rev: number; entries: SyncEntry[]; next: string | null}>(`${syncBase(id)}/changes?since=${since}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {timeout: LONG, routeIsNew: true}),
   fetch: (id: string, paths: string[]) => call<{items: SyncFetched[]; omitted: string[]}>(`${syncBase(id)}/fetch`, {body: {paths}, timeout: LONG, routeIsNew: true}),
   prepare: (id: string, files: {path: string; sha256: string; size: number}[]) =>
     call<{uploads: SyncUpload[]; present: string[]; rejected: {path: string; error: string}[]}>(`${syncBase(id)}/prepare`, {body: {files}, timeout: LONG, routeIsNew: true}),
