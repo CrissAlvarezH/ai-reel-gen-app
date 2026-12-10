@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import type {ReelSummary} from '../shared/types.ts';
+import type {ReelDetail, ReelPage, ReelSummary} from '../shared/types.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reel-library-report-'));
 process.on('exit', () => fs.rmSync(root, {recursive: true, force: true}));
@@ -33,8 +33,10 @@ video(canal, 'uno', 'Primera frase. Segunda.');
 video(otro, 'dos', 'Otro guion.');
 
 const sent: {cloudId: string; reels: ReelSummary[]}[] = [];
+const pages: {cloudId: string; slug: string; page: ReelPage}[] = [];
 let now = 1_000_000;
 lib.io.send = async (cloudId, reels) => (sent.push({cloudId, reels}), {ok: true});
+lib.io.sendPage = async (cloudId, slug, page) => (pages.push({cloudId, slug, page}), {ok: true});
 lib.io.linked = () => [
   {project: 'canal', cloudId: 'c-canal'},
   {project: 'otro', cloudId: 'c-otro'},
@@ -72,9 +74,9 @@ test('right away when asked, and an account that fails leaves the rest going up'
   await lib.reportNow('otro');
   assert.deepEqual(sent.map((s) => s.cloudId), ['c-otro']);
   const send = lib.io.send;
-  lib.io.send = async (cloudId, reels) => {
+  lib.io.send = async (cloudId, reels, extras) => {
     if (cloudId === 'c-canal') throw Object.assign(new Error('sin red'), {offline: true});
-    return send(cloudId, reels);
+    return send(cloudId, reels, extras);
   };
   sent.length = 0;
   video(canal, 'cuatro', 'Otro más.');
@@ -84,4 +86,24 @@ test('right away when asked, and an account that fails leaves the rest going up'
   lib.io.send = send;
   await lib.reportLibraries();
   assert.deepEqual(sent.map((s) => s.cloudId), ['c-otro', 'c-canal'], 'the one that failed goes up on the next round');
+});
+
+test("each video's page goes up when what it reads changes, before the list that names it", async () => {
+  pages.length = 0;
+  sent.length = 0;
+  video(canal, 'seis', 'Una página nueva.');
+  await lib.reportLibraries();
+  assert.deepEqual(pages.map((p) => [p.cloudId, p.slug]), [['c-canal', 'seis']], 'only the new one');
+  const page = pages[0].page;
+  assert.equal((page.reel as ReelDetail).script, 'Una página nueva.');
+  assert.equal(page.checks?.audience.script, true);
+  assert.deepEqual(sent.map((s) => s.cloudId), ['c-canal']);
+  pages.length = 0;
+  fs.writeFileSync(path.join(canal, 'videos/seis/caption.md'), 'Mi caption');
+  await lib.reportLibraries();
+  assert.deepEqual(pages.map((p) => p.slug), ['seis'], 'its caption changed');
+  assert.equal((pages[0].page.reel as ReelDetail).caption, 'Mi caption');
+  pages.length = 0;
+  await lib.reportLibraries();
+  assert.deepEqual(pages, [], 'nothing changed');
 });
