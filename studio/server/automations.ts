@@ -134,6 +134,8 @@ export function runIn(project: string, id: string) {
   if (isRunning(id)) throw httpError(409, 'ya está en marcha');
   return start(project, a, 'manual');
 }
+// Whether that run is still going on here.
+export const runGoing = (run: string) => active.has(run);
 // An agent stops now. A download already paid for finishes first (it can't be cut short), and no other step follows.
 export function stop(run: string) {
   const a = active.get(run);

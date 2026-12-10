@@ -75,15 +75,22 @@ const str = (v: unknown, max: number, error: string, empty = false) => {
   return v;
 };
 
+// What a job spends on the motor (the cloud's docs/motor-central.md §4): render, CPU and long; agent, a turn of Claude;
+// light, downloads, estimates and edits. The central motor has a number of slots for each, and the account hands it
+// jobs of a class only while it has one free, with each user's own cap of their plan.
+export const JOB_CLASSES = ['render', 'agent', 'light'] as const;
+export type JobClass = (typeof JOB_CLASSES)[number];
+
 type Spec = {
   params: (raw: Record<string, unknown>) => Record<string, unknown>;
+  class?: JobClass; // light when missing
   // ask: the web waits for its answer (a question only his computer can answer, such as what a download would cost);
   // otherwise it's queued and the page follows it.
   ask?: boolean;
 };
 
 export const JOBS = {
-  'automation.run': {params: (p) => ({automation: id(p.automation, 'la automatización')})},
+  'automation.run': {class: 'agent', params: (p) => ({automation: id(p.automation, 'la automatización')})},
   'automation.stop': {params: (p) => ({run: id(p.run, 'la ejecución')})},
   'account.estimate': {ask: true, params: (p) => ({limit: limit(p.limit)})},
   'account.refreshCost': {ask: true, params: () => ({})},
@@ -92,6 +99,7 @@ export const JOBS = {
   'account.fetch': {params: (p) => ({limit: limit(p.limit)})},
   'account.refresh': {params: (p) => ({code: reelCode(p.code)})},
   'account.analyse': {
+    class: 'agent',
     params: (p) => {
       if (p.all === true) return {all: true};
       if (!Array.isArray(p.codes) || !p.codes.length || p.codes.length > MAX_ACCOUNT_REELS) throw bad('elige los reels que quieres analizar');
@@ -118,13 +126,14 @@ export const JOBS = {
       return {input, limit: n, ...(kind ? {kind} : {}), refresh: p.refresh === true};
     },
   },
-  'inspiration.process': {params: processParams},
-  'inspiration.analyse': {params: onReel},
+  'inspiration.process': {class: 'agent', params: processParams},
+  'inspiration.analyse': {class: 'agent', params: onReel},
   'inspiration.refresh': {params: onReel},
   'inspiration.stop': {params: (p) => ({account: igUser(p.account)})},
   // Perfil de audiencia: the agent's suggestions (levels, pillars, problems, wants), as the page asks for them. It
   // answers within minutes: the web waits for it.
   'audience.suggest': {
+    class: 'agent',
     ask: true,
     params: (p) => {
       if (!SUGGEST.includes(p.kind as string)) throw bad('esa sugerencia no existe');
@@ -140,6 +149,7 @@ export const JOBS = {
   },
   // Auditoría: the chosen videos, each a new report (his agent's subscription), and stopping one.
   'audit.run': {
+    class: 'agent',
     params: (p) => {
       if (!Array.isArray(p.slugs) || !p.slugs.length || p.slugs.length > 200 || !p.slugs.every((x) => typeof x === 'string' && SLUG.test(x))) throw bad('elige al menos un video');
       return {slugs: [...new Set(p.slugs as string[])]};
@@ -179,8 +189,9 @@ export const JOBS = {
       return {...out, op: 'add', ...(p.after != null ? {after: slideId(p.after)} : {}), ...(p.duplicate != null ? {duplicate: slideId(p.duplicate)} : {}), ...(typeof p.title === 'string' ? {title: p.title.slice(0, 200)} : {})};
     },
   },
-  'carousel.render': {params: (p) => ({slug: slug(p.slug), ...(typeof p.note === 'string' ? {note: p.note.slice(0, 200)} : {})})},
+  'carousel.render': {class: 'render', params: (p) => ({slug: slug(p.slug), ...(typeof p.note === 'string' ? {note: p.note.slice(0, 200)} : {})})},
   'check.run': {
+    class: 'agent',
     ask: true,
     params: (p) => {
       if (p.check !== 'audience' && p.check !== 'hook') throw bad('esa revisión no existe');
@@ -195,6 +206,7 @@ export const JOBS = {
     },
   },
   'beats.suggest': {
+    class: 'agent',
     ask: true,
     params: (p) => {
       if (typeof p.text !== 'string' || !p.text.trim()) throw bad('el guion está vacío');
@@ -205,15 +217,16 @@ export const JOBS = {
   // Investigación: what costs (searching) is asked for only after the page showed what it would cost (the estimate).
   // The rest runs in the background on his computer, which reports how it goes until it ends.
   'research.estimate': {ask: true, params: onResearch},
-  'research.propose': {params: onResearch},
+  'research.propose': {class: 'agent', params: onResearch},
   'research.search': {params: onResearch},
-  'research.analyse': {params: analyse},
-  'research.report': {params: onResearch},
+  'research.analyse': {class: 'agent', params: analyse},
+  'research.report': {class: 'agent', params: onResearch},
   'research.stop': {params: onResearch},
 } satisfies Record<string, Spec>;
 
 export type JobType = keyof typeof JOBS;
 export const isJobType = (t: unknown): t is JobType => typeof t === 'string' && Object.hasOwn(JOBS, t);
+export const jobClass = (type: string): JobClass => (isJobType(type) ? ((JOBS[type] as Spec).class ?? 'light') : 'light');
 
 // A job as both sides accept it: a known type and its parameters cleaned.
 export function cleanJob(type: unknown, params: unknown): {type: JobType; params: Record<string, unknown>; ask: boolean} {

@@ -28,6 +28,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {JOB_CLASSES, type JobClass} from '../shared/docs/jobs.ts';
 
 // The source repo (studio/..). In the installed app it holds the studio's code only.
 export const APP_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -50,7 +51,8 @@ const APP_CONFIG = path.join(CONFIG_DIR, 'config.json');
 // The central motor's settings: REEL_STUDIO_MOTOR_TOKEN (the motor credential the account made with
 // scripts/motor-credential.ts) and REEL_STUDIO_MOTOR_KEEP_DAYS, or the same in CONFIG_DIR/motor.json ({token, keepDays}).
 // With a token, the motor (REEL_STUDIO_MOTOR=1) is the central one; the app with its window never is.
-type MotorConfig = {token?: string; keepDays?: number};
+// Also REEL_STUDIO_SLOTS ({slots}) and the service's keys, REEL_STUDIO_SERVICE_<NAME> ({serviceKeys: {NAME: value}}).
+type MotorConfig = {token?: string; keepDays?: number; slots?: string | Record<string, number>; serviceKeys?: Record<string, string>};
 const motorConfig = (): MotorConfig => {
   try {
     return JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, 'motor.json'), 'utf8'));
@@ -61,6 +63,29 @@ const motorConfig = (): MotorConfig => {
 export const MOTOR_TOKEN = (process.env.REEL_STUDIO_MOTOR_TOKEN || motorConfig().token || '').trim();
 export const CENTRAL = process.env.REEL_STUDIO_MOTOR === '1' && !!MOTOR_TOKEN;
 export const KEEP_DAYS = Math.max(1, Number(process.env.REEL_STUDIO_MOTOR_KEEP_DAYS || motorConfig().keepDays) || 14);
+
+// How many jobs of each class the central motor runs at once (the cloud's docs/motor-central.md §4):
+// "render:1,agent:3,light:6", or the same as an object. A class not said keeps its default; 0 takes none of it.
+export const DEFAULT_SLOTS: Record<JobClass, number> = {render: 1, agent: 3, light: 6};
+export function parseSlots(v: unknown): Record<JobClass, number> {
+  const pairs = typeof v === 'string' ? v.split(',').map((x) => x.split(':').map((y) => y.trim())) : v && typeof v === 'object' ? Object.entries(v) : [];
+  const out = {...DEFAULT_SLOTS};
+  for (const [k, n] of pairs) {
+    const count = Number(n);
+    if ((JOB_CLASSES as readonly string[]).includes(String(k)) && Number.isInteger(count) && count >= 0 && count <= 64) out[k as JobClass] = count;
+  }
+  return out;
+}
+export const SLOTS = parseSlots(process.env.REEL_STUDIO_SLOTS || motorConfig().slots);
+
+// The service's own keys, which only the central motor has: the Claude API key of the jobs whose plan runs them on
+// the service's credential, and the scraper's for the users who have none (used in this process only, never handed
+// to a job's processes). REEL_STUDIO_SERVICE_ANTHROPIC_API_KEY…, or {serviceKeys} in motor.json.
+export const SERVICE_KEY_NAMES = ['ANTHROPIC_API_KEY', 'SCRAPECREATORS_API_KEY', 'APIFY_TOKEN'] as const;
+export const serviceKey = (name: string): string | null => {
+  if (!CENTRAL || !(SERVICE_KEY_NAMES as readonly string[]).includes(name)) return null;
+  return (process.env[`REEL_STUDIO_SERVICE_${name}`] || motorConfig().serviceKeys?.[name] || '').trim() || null;
+};
 
 export let ROOT = ''; // '' until there is a workspace
 export let STYLES = '';

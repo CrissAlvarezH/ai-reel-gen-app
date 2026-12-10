@@ -7,6 +7,7 @@
 //   GET /v1/instagram/profile?handle=…               the account's picture, followers, bio…
 //   GET /v1/account/credit-balance                   what's left
 import {getKey} from './settings.ts';
+import {keyOf, meter} from './isolation.ts';
 
 export const KEY = 'SCRAPECREATORS_API_KEY';
 // The pack price (25 000 credits for 47 US$), for estimates in dollars.
@@ -61,6 +62,8 @@ export async function api(path: string, params: Record<string, string | undefine
   if (r.status === 401) throw new Error('clave rechazada por ScrapeCreators');
   if (r.status === 402) throw new Error('ScrapeCreators: no te quedan créditos (recarga en scrapecreators.com)');
   if (!r.ok || body?.success === false) throw new Error(`ScrapeCreators respondió ${r.status}${body?.message ? `: ${body.message}` : body?.error ? `: ${body.error}` : ''}`);
+  // A credit per request, whatever it brings: the job that asked pays it (the central motor reports it).
+  meter({kind: 'scrape_items', amount: 1, provider: 'scrapecreators', credential: keyOf(KEY)?.credential});
   return body ?? {};
 }
 

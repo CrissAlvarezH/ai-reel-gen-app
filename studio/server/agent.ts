@@ -12,7 +12,7 @@ import {GROUP, IS_MAC, IS_WIN, killTree, needsShell} from './platform.ts';
 import {appConfig, setAppConfig, ROOT} from './workspace.ts';
 import {killServer, startServer} from './opencode-server.ts';
 import type {OpenCodeTurn} from './opencode-turn.ts';
-import {jobEnv} from './isolation.ts';
+import {agentEnv, jobEnv, jobModel, meterClaude} from './isolation.ts';
 
 // What a turn's output means, whatever CLI produced it.
 export type AgentEvent =
@@ -304,8 +304,9 @@ export const claude: AgentCli = {
 
   permissionModes: () => CLAUDE_MODES,
 
-  turn({prompt, systemPrompt, resume, cwd, env, model, effort, chrome, mode}) {
+  turn({prompt, systemPrompt, resume, cwd, env, model: asked, effort, chrome, mode}) {
     const asks = !!mode && mode !== 'bypassPermissions';
+    const model = jobModel(asked); // on the central motor, within what the job's plan allows
     // Said either way: the CLI's own default must not turn it on behind the project's switch.
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', asks ? mode : 'bypassPermissions', chrome ? '--chrome' : '--no-chrome', '--append-system-prompt', systemPrompt];
     // To ask, the CLI writes each question to stdout and reads the answer from stdin, which stays open until the turn's result.
@@ -313,7 +314,8 @@ export const claude: AgentCli = {
     if (resume) args.push('--resume', resume);
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    const proc = start(claudePath ?? 'claude', args, {cwd, env: jobEnv(env)});
+    const proc = start(claudePath ?? 'claude', args, {cwd, env: agentEnv(env)});
+    meterClaude(proc.stdout);
     if (asks) {
       proc.stdin.on('error', () => {}); // an answer to a turn that just ended
       proc.stdin.write(`${JSON.stringify({type: 'user', message: {role: 'user', content: prompt}})}\n`);
@@ -385,10 +387,11 @@ export const claude: AgentCli = {
       ...images.map((f) => ({type: 'image', source: {type: 'base64', media_type: f.endsWith('.png') ? 'image/png' : 'image/jpeg', data: fs.readFileSync(f).toString('base64')}})),
       {type: 'text', text: prompt},
     ];
-    const alias = use || (model === 'fast' ? 'haiku' : 'sonnet');
+    const alias = jobModel(use || (model === 'fast' ? 'haiku' : 'sonnet'))!;
     const args = ['-p', '--model', alias, ...(effort ? ['--effort', effort] : []), '--no-session-persistence', ...(web ? ['--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch'] : ['--tools', '']), '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--system-prompt', system];
     return new Promise((resolve, reject) => {
-      const p = start(claudePath ?? 'claude', args, {cwd: os.tmpdir(), detached: GROUP});
+      const p = start(claudePath ?? 'claude', args, {cwd: os.tmpdir(), detached: GROUP, env: agentEnv()});
+      meterClaude(p.stdout);
       let out = '';
       let err = '';
       const timer = setTimeout(() => killTree(p), timeout);
@@ -416,7 +419,7 @@ export const claude: AgentCli = {
   // Its own /usage, which answers without calling a model (no tokens); no session is left in the history.
   usage() {
     return new Promise<AgentUsage>((resolve, reject) => {
-      const p = start(claudePath ?? 'claude', ['-p', '--output-format', 'json', '--no-session-persistence'], {cwd: os.tmpdir(), detached: GROUP});
+      const p = start(claudePath ?? 'claude', ['-p', '--output-format', 'json', '--no-session-persistence'], {cwd: os.tmpdir(), detached: GROUP, env: jobEnv()});
       let out = '';
       let err = '';
       const timer = setTimeout(() => killTree(p), 30_000);
