@@ -900,7 +900,16 @@ cloud.onCloudChange(() => {
   syncQueue.refreshWatchers();
   syncQueue.pump();
 });
-syncQueue.configure({send, videoBusy: (dir, slug) => chat.workingVideos(dir).has(slug)});
+// A video an agent is working on, or being rendered (its .raw.mp4 is still there, or a carousel's version is being made):
+// what's half-written doesn't leave.
+const rendering = (dir: string, slug: string) => {
+  try {
+    return fs.readdirSync(path.join(dir, 'videos', slug, 'out')).some((n) => /\.raw\.mp4$/i.test(n)) || carousel.rendering(slug);
+  } catch {
+    return false;
+  }
+};
+syncQueue.configure({send, videoBusy: (dir, slug) => chat.workingVideos(dir).has(slug) || rendering(dir, slug)});
 // A video's job waits for its agent to stop writing.
 chat.onTurnEnd(() => syncQueue.pump());
 

@@ -1,7 +1,7 @@
 // Ajustes → Cuenta: which of this project's data goes to the account, and how that's going. The groups follow the
 // allow-list in the cloud's docs/studio-cloud.md; the work itself is server/sync-queue.ts.
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {AlertTriangle, CalendarClock, Clapperboard, Film, KeyRound, Lightbulb, Loader2, MessagesSquare, Newspaper, Palette, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sparkles, Telescope, Video, X, type LucideIcon} from 'lucide-react';
+import {AlertTriangle, CalendarClock, Clapperboard, KeyRound, Lightbulb, Loader2, MessagesSquare, Newspaper, Palette, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sparkles, Telescope, Video, X, type LucideIcon} from 'lucide-react';
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
 import {Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle} from '@/components/ui/card';
@@ -16,7 +16,7 @@ import {useProjects} from './ProjectPicker';
 type Group = {id: string; icon: LucideIcon; title: string; text: string};
 
 const SYNCED: (Group & {id: SyncGroupId})[] = [
-  {id: 'videos', icon: Clapperboard, title: 'Insumos de videos', text: 'Guion, código, voz e imágenes de cada uno.'},
+  {id: 'videos', icon: Clapperboard, title: 'Videos', text: 'Guion, código, voz, imágenes y cada render (los MP4 y la portada).'},
   {id: 'ideas', icon: Lightbulb, title: 'Ideas', text: 'Tu tablero de ideas de contenido.'},
   {id: 'settings', icon: SlidersHorizontal, title: 'Perfil y ajustes', text: 'Voz, perfil de audiencia y salida de los videos.'},
   {id: 'sources', icon: Newspaper, title: 'Fuentes', text: 'Tus fuentes y lo que se extrajo de ellas.'},
@@ -29,7 +29,6 @@ const SYNCED: (Group & {id: SyncGroupId})[] = [
 
 const LOCAL_ONLY: Group[] = [
   {id: 'chats', icon: MessagesSquare, title: 'Conversaciones', text: 'Tus chats con los agentes.'},
-  {id: 'renders', icon: Film, title: 'Videos renderizados', text: 'Los MP4 finales de cada video.'},
   {id: 'footage', icon: Video, title: 'Grabaciones', text: 'El material que grabaste para tus videos.'},
 ];
 
