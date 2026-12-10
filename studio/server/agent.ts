@@ -12,6 +12,7 @@ import {GROUP, IS_MAC, IS_WIN, killTree, needsShell} from './platform.ts';
 import {appConfig, setAppConfig, ROOT} from './workspace.ts';
 import {killServer, startServer} from './opencode-server.ts';
 import type {OpenCodeTurn} from './opencode-turn.ts';
+import {jobEnv} from './isolation.ts';
 
 // What a turn's output means, whatever CLI produced it.
 export type AgentEvent =
@@ -312,7 +313,7 @@ export const claude: AgentCli = {
     if (resume) args.push('--resume', resume);
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    const proc = start(claudePath ?? 'claude', args, {cwd, env: {...process.env, ...env}});
+    const proc = start(claudePath ?? 'claude', args, {cwd, env: jobEnv(env)});
     if (asks) {
       proc.stdin.on('error', () => {}); // an answer to a turn that just ended
       proc.stdin.write(`${JSON.stringify({type: 'user', message: {role: 'user', content: prompt}})}\n`);
@@ -650,7 +651,7 @@ export const codex: AgentCli = {
       ...(resume ? [resume] : []),
       '-',
     ];
-    const proc = start(codexPath ?? 'codex', args, {cwd, env: {...process.env, ...env}});
+    const proc = start(codexPath ?? 'codex', args, {cwd, env: jobEnv(env)});
     proc.stdin.end(prompt);
     return proc;
   },
@@ -886,7 +887,7 @@ export const opencode: AgentCli = {
 
   turn({prompt, systemPrompt, resume, cwd, env, model, effort}) {
     // Its own process (see opencode-turn.ts): a stop and the stream work like any other CLI's.
-    const proc = start(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(import.meta.dirname, 'opencode-turn.ts')], {cwd, env: {...process.env, ...env}});
+    const proc = start(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(import.meta.dirname, 'opencode-turn.ts')], {cwd, env: jobEnv(env)});
     const t: OpenCodeTurn = {bin: opencodePath ?? 'opencode', prompt, systemPrompt, resume, model, effort};
     // Stopped before it has read all this (the turn plus its system prompt don't fit the pipe's buffer): the write fails, and unhandled it would take the studio down.
     proc.stdin.on('error', () => {});

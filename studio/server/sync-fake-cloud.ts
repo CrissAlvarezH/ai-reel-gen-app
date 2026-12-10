@@ -15,7 +15,7 @@ export function fakeCloud() {
   const blobs = new Map<string, Buffer>();
   const puts = new Map<string, number>();
   let commitsDone = 0;
-  const log: {method: string; url: string; body: Record<string, unknown> | null}[] = [];
+  const log: {method: string; url: string; body: Record<string, unknown> | null; auth?: string}[] = [];
   const ctl = {
     down: false,
     quotaFull: false,
@@ -31,7 +31,8 @@ export function fakeCloud() {
     downAfterCommits: 0, // the network goes when this many commits have been answered
     userName: null as string | null,
     onFetch: null as (() => void) | null,
-    jobs: [] as {id: string; projectId: string; type: string; params: Record<string, unknown>}[], // what claim hands out, in order
+    jobs: [] as {id: string; projectId: string; type: string; params: Record<string, unknown>; ownerId?: number}[], // what claim hands out, in order
+    keys: {} as Record<string, Record<string, string>>, // the central motor's: each job's owner's keys, by job id
   };
 
   const addProject = (id: string, slug: string, name: string, kind: FakeProject['kind'] = 'channel') => {
@@ -79,7 +80,7 @@ export function fakeCloud() {
       }
 
       const body = raw.length ? JSON.parse(raw.toString('utf8')) : null;
-      log.push({method, url: url.pathname + url.search, body});
+      log.push({method, url: url.pathname + url.search, body, auth: req.headers.authorization});
       if (url.pathname === '/api/studio/auth/verify') return send(200, {token: 'tok', user: {id: 42, email: body.email, name: null}});
       if (url.pathname === '/api/studio/me') {
         if (method === 'PATCH') {
@@ -94,6 +95,8 @@ export function fakeCloud() {
       }
       if (url.pathname === '/api/studio/heartbeat') return send(200, {ok: true, every: 30_000});
       if (url.pathname === '/api/motor/jobs/claim') return send(200, {job: ctl.jobs.shift() ?? null});
+      const keysOf = /^\/api\/motor\/jobs\/([^/]+)\/keys$/.exec(url.pathname);
+      if (keysOf) return ctl.keys[keysOf[1]] ? send(200, {keys: ctl.keys[keysOf[1]]}) : send(404, {error: 'Trabajo no encontrado'});
       if (/^\/api\/motor\/jobs\/[^/]+\/(finish|progress)$/.test(url.pathname)) return send(200, url.pathname.endsWith('progress') ? {cancel: false} : {ok: true});
       if (url.pathname === '/api/motor/automation-runs' || url.pathname === '/api/motor/library') return send(200, {ok: true});
       if (url.pathname === '/api/studio/projects') return send(200, {projects: [...projects.values()].filter((p) => p.kind === 'channel' && !p.deleted).map(view)});

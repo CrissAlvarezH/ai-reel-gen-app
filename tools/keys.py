@@ -1,5 +1,6 @@
 """API keys and image settings for the tools. Keys come from the environment or from the .env at the repo
-root, where Reel Studio saves them (in Ajustes, next to what each one is for); never print them."""
+root, where Reel Studio saves them (in Ajustes, next to what each one is for); never print them. On the central
+motor (REEL_STUDIO_CENTRAL) only from the environment: the job's owner's, which Reel Studio passed it."""
 import json, os, re, sys
 from pathlib import Path
 
@@ -17,7 +18,7 @@ WHERE = {
 
 def key(name):
     v = os.environ.get(name)
-    if not v:
+    if not v and not os.environ.get("REEL_STUDIO_CENTRAL"):
         try:
             m = re.search(rf"^\s*(?:export\s+)?{name}\s*=\s*[\"']?([^\"'\n]*)", (ROOT / ".env").read_text(), re.M)
             v = m.group(1).strip() if m else None
@@ -30,14 +31,15 @@ def key(name):
 
 def project_dir():
     """The project whose settings apply (its config/voice.json, profile.json): REEL_STUDIO_PROJECT (Reel
-    Studio sets it for its agent), else the one whose video folder this runs from (projects/<id>/videos/<slug>),
-    else the only one in projects/; a workspace from before projects keeps them at the root."""
+    Studio sets it for its agent), else the one whose video folder this runs from (projects/<id>/videos/<slug>,
+    or users/<userId>/projects/<id>/videos/<slug> on the central motor), else the only one in projects/; a
+    workspace from before projects keeps them at the root."""
     env = os.environ.get("REEL_STUDIO_PROJECT")
     if env:
         return (ROOT / env).resolve()
     cwd = Path.cwd().resolve()
     for d in (cwd, *cwd.parents):
-        if d.parent.name == "projects" and (d / "project.json").exists() and d.parent.parent == ROOT:
+        if d.parent.name == "projects" and (d / "project.json").exists() and (d.parent.parent == ROOT or d.parent.parent.parent == ROOT / "users"):
             return d
     ids = [p for p in (ROOT / "projects").glob("*/project.json")] if (ROOT / "projects").is_dir() else []
     return ids[0].parent if len(ids) == 1 else ROOT

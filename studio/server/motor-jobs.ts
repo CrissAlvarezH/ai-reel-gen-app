@@ -3,6 +3,11 @@
 // rules the account used (shared/docs/jobs.ts), runs it in the project of this computer linked to that one of the
 // account, and says how it ended. A job of a project that isn't here, of an unknown type or with bad parameters fails
 // with the reason; nothing outside that closed list can be asked for.
+//
+// The central motor (CENTRAL, the cloud's docs/motor-central.md §3) takes every user's jobs: a project that isn't on its
+// disk comes from the account first (in its owner's folder), each job gets its owner's keys for itself alone
+// (isolation.ts runIsolated, the door the container will come in by), and a project with no job in KEEP_DAYS leaves
+// the disk (sweepIdle): the account has all of it.
 import fs from 'node:fs';
 import path from 'node:path';
 import * as account from './account.ts';
@@ -21,7 +26,8 @@ import * as scriptCheck from './script-check.ts';
 import * as hookCheck from './hook-check.ts';
 import {listSlugs} from './reels.ts';
 import * as syncQueue from './sync-queue.ts';
-import {PROJECT, ROOT, openProject, projectDir, withProject} from './workspace.ts';
+import {runIsolated} from './isolation.ts';
+import {CENTRAL, KEEP_DAYS, PROJECT, ROOT, evictProject, listProjects, openProject, ownerOf, projectDir, withProject} from './workspace.ts';
 import {cleanJob, type ClaimedJob, type JobType} from '../shared/docs/jobs.ts';
 
 type Handler = (project: string, params: Record<string, unknown>, job: ClaimedJob) => unknown;
@@ -240,31 +246,79 @@ const HANDLERS: Record<JobType, Handler> = {
   'research.stop': (project, p) => (research.stop(project, p.research as string), {ok: true}),
 };
 
+// The project here that the job is about. The central motor brings it if it isn't here yet, into its owner's folder.
+async function projectOf(job: ClaimedJob) {
+  const here = cloud.localProjectOf(job.projectId);
+  if (!CENTRAL) {
+    if (!here) throw Object.assign(new Error('ese proyecto no está en este equipo: sincronízalo en él primero'), {status: 404});
+    return here;
+  }
+  if (!job.ownerId) throw Object.assign(new Error('la cuenta no dijo de quién es el proyecto'), {status: 400});
+  const project = here ?? (await syncQueue.bring(job.projectId, job.ownerId));
+  if (ownerOf(project) !== job.ownerId) throw Object.assign(new Error('ese proyecto está aquí con otro dueño'), {status: 409});
+  return project;
+}
+
+// The central motor: when each project last had a job, for sweepIdle (its own file, which never syncs).
+const usedFile = (project: string) => path.join(projectDir(project), '.reel-studio', 'motor-used.json');
+const running = new Map<string, number>();
+function using(project: string, delta: number) {
+  running.set(project, (running.get(project) ?? 0) + delta);
+  if (!running.get(project)) running.delete(project);
+  if (CENTRAL) fs.writeFileSync(usedFile(project), JSON.stringify({at: Date.now()}) + '\n');
+}
+
 export async function runJob(job: ClaimedJob) {
   let status: 'done' | 'error' = 'done';
   let result: unknown = null;
+  let project = '';
   try {
     const {type, params, ask} = cleanJob(job.type, job.params);
-    const project = cloud.localProjectOf(job.projectId);
-    if (!project) throw Object.assign(new Error('ese proyecto no está en este equipo: sincronízalo en él primero'), {status: 404});
+    project = await projectOf(job);
+    using(project, 1);
     // What the web just made (a research, an automation's change) has to be here first. If it can't come, the job
     // runs on what this computer has.
     if (job.rev && !(await syncQueue.catchUp(project, job.rev, ask ? timing.askCatchUp : timing.catchUp, () => !!NEEDS[type]?.(project, params)))) console.warn(`[trabajo] ${job.type}: el proyecto no se puso al día con la cuenta a tiempo`);
-    result = (await HANDLERS[type](project, params, job)) ?? null;
+    const keys = CENTRAL ? (await cloud.motorApi.keys(job.id)).keys : {};
+    const here = project;
+    result = (await runIsolated(job, here, keys, () => HANDLERS[type](here, params, job))) ?? null;
   } catch (e) {
     status = 'error';
     const err = e as Error & {status?: number};
     result = {error: err.message, status: err.status && err.status < 500 ? err.status : 500};
     if (!err.status || err.status >= 500) console.error(`[trabajo] ${job.type}:`, e);
   }
+  if (project) using(project, -1);
   await cloud.motorApi.finish(job.id, status, result).catch((e) => console.warn(`[trabajo] no pude avisar cómo terminó ${job.type}:`, (e as Error).message));
+}
+
+// The central motor lets go of the projects with no job in KEEP_DAYS, once nothing of theirs is going on (a job, a sync
+// with something still to send). Their next job brings them again.
+export function sweepIdle(now = Date.now()) {
+  if (!CENTRAL) return [];
+  const gone: string[] = [];
+  for (const {id} of listProjects()) {
+    let at = 0;
+    try {
+      at = JSON.parse(fs.readFileSync(usedFile(id), 'utf8')).at;
+    } catch {
+      at = fs.statSync(path.join(projectDir(id), 'project.json')).mtimeMs;
+    }
+    if (now - at < KEEP_DAYS * 86_400_000 || running.has(id) || !syncQueue.idle(id)) continue;
+    evictProject(id);
+    gone.push(id);
+  }
+  if (gone.length) syncQueue.refreshWatchers();
+  return gone;
 }
 
 // The loop, while the studio runs. Signed out or with no workspace it waits; an account server without jobs stops it.
 let started = false;
+let refused = false;
 export function startJobs() {
   if (started) return;
   started = true;
+  if (CENTRAL) setInterval(() => void Promise.resolve().then(() => sweepIdle()).catch((e) => console.warn('[motor] no pude liberar proyectos:', (e as Error).message)), 60 * 60_000).unref();
   void (async () => {
     for (;;) {
       if (!ROOT || !cloud.signedIn()) {
@@ -273,9 +327,13 @@ export function startJobs() {
       }
       try {
         const {job} = await cloud.motorApi.claim();
+        refused = false;
         if (job) void runJob(job); // the next one can come while this one runs
       } catch (e) {
         if ((e as {oldServer?: boolean}).oldServer) return;
+        // The central motor's credential was revoked or is wrong: said once, and it keeps trying.
+        if (CENTRAL && (e as {status?: number}).status === 401 && !refused) console.warn('[motor]', (e as Error).message);
+        refused = (e as {status?: number}).status === 401;
         await sleep(timing.retry);
       }
     }

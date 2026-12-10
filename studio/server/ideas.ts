@@ -11,14 +11,14 @@ import {IDEA_COLORS, IDEA_ICONS, type IdeaRef, type IdeasBoard} from '../shared/
 import * as doc from '../shared/docs/ideas.ts';
 import {readJson, writeJson} from './platform.ts';
 import {bad} from '../shared/docs/errors.ts';
-import {PROJECT, ROOT, listProjects} from './workspace.ts';
+import {PROJECT, ROOT, listProjects, projectDir} from './workspace.ts';
 
 // The board's rules are in shared/docs/ideas.ts (the account's web uses the same ones); this is the file around them.
 
 function fileOf(project?: string) {
   const id = project || PROJECT;
   if (!listProjects().some((p) => p.id === id)) throw bad(`no existe el proyecto «${id}»`, 404);
-  return path.join(ROOT, 'projects', id, 'ideas.json');
+  return path.join(projectDir(id), 'ideas.json');
 }
 
 // The board. A project without a file starts with the default lists; a file that can't be read stops here, so

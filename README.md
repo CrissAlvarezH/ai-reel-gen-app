@@ -246,6 +246,21 @@ ideas change 5 s after it), and tells the account it's running every 30 s (the p
 menu bar app starts it again when it stops, writes its output to `motor.log` in the app's settings folder, and,
 installed, can open at login. Signing in and choosing the workspace are still done in the app with its window.
 
+#### The central motor
+With a motor credential (`ai-reel-gen-cloud`'s `docs/motor-central.md`, made there with `npm run motor-credential -- create
+"<nombre>"`), the motor is the central one: it serves every project made on the web, whoever owns it, with no one signed in.
+```
+cd studio && REEL_STUDIO_MOTOR_TOKEN=<token> REEL_STUDIO_WORKSPACE=<carpeta> npm run motor
+```
+- `REEL_STUDIO_MOTOR_TOKEN`: the credential (or `{"token": "…"}` in `motor.json` in the app's settings folder,
+  `REEL_STUDIO_CONFIG_DIR`). Without it the motor is a user's, as above.
+- `REEL_STUDIO_MOTOR_KEEP_DAYS` (or `keepDays` in `motor.json`, 14 by default): a project with no job in that many days
+  leaves the disk; its next job brings it back from the account.
+- Each user's projects go in `users/<userId>/projects/<projectId>/`, and their own styles and formats in
+  `users/<userId>/`; the template, tools, skills, `.venv` and built-in styles stay at the workspace's root for everyone.
+- Each job gets its owner's keys from the account for itself alone (`server/isolation.ts`): never the workspace's `.env`.
+  The motor has no keys of its own, and doesn't run schedules or automatic audits: only what the web asks for.
+
 ## Rebuild a reel's media
 Renders (`out/`), WAVs in `public/` and downloaded photos (`assets/src/`) are not committed.
 ```
