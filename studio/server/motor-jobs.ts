@@ -11,7 +11,7 @@ import * as cloud from './cloud.ts';
 import * as insp from './inspiration.ts';
 import * as research from './research.ts';
 import * as syncQueue from './sync-queue.ts';
-import {ROOT, projectDir, withProject} from './workspace.ts';
+import {PROJECT, ROOT, openProject, projectDir, withProject} from './workspace.ts';
 import {cleanJob, type ClaimedJob, type JobType} from '../shared/docs/jobs.ts';
 
 type Handler = (project: string, params: Record<string, unknown>, job: ClaimedJob) => unknown;
@@ -27,17 +27,17 @@ const NEEDS: Partial<Record<JobType, (project: string, p: Record<string, unknown
 export const timing = {idle: 10_000, retry: 15_000, progress: 3000, catchUp: 90_000, askCatchUp: 15_000};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms).unref());
 
-// Something that goes on in the background here (a research searching, analysing…): the job lasts as long as it does.
-// Meanwhile it says how it goes (which also keeps the job its own: its lease) and stops it if the web asked to; at the
-// end, the error it saved, if any, is the job's.
-export async function follow(job: ClaimedJob, w: ReturnType<typeof research.working>, stop: () => void) {
+// Something that goes on in the background here (a research searching, Inspiración analysing…): the job lasts as long
+// as it does. Meanwhile it says how it goes (which also keeps the job its own: its lease) and stops it if the web asked
+// to; at the end, the error it saved, if any, is the job's.
+export type Following = {report: () => {text: string; pct?: number; data: unknown}; done: Promise<string | null>};
+export async function follow(job: ClaimedJob, w: Following | null, stop: () => void) {
   if (!w) return {ok: true};
   let ended = false;
   const done = w.done.finally(() => void (ended = true));
   while (!ended) {
-    const j = w.job();
-    const text = `${j.stage}${j.total ? ` ${j.done}/${j.total}` : ''}${j.note ? `: ${j.note}` : ''}`.slice(0, 300);
-    const {cancel} = await cloud.motorApi.progress(job.id, {text, ...(j.total ? {pct: Math.min(100, Math.round((100 * j.done) / j.total))} : {}), data: {job: j, busy: w.busy()}}).catch(() => ({cancel: false}));
+    const r = w.report();
+    const {cancel} = await cloud.motorApi.progress(job.id, {...r, text: r.text.slice(0, 300)}).catch(() => ({cancel: false}));
     if (cancel) stop();
     await Promise.race([done, new Promise((r) => setTimeout(r, timing.progress))]); // not unref'd: a job is going on
   }
@@ -45,10 +45,57 @@ export async function follow(job: ClaimedJob, w: ReturnType<typeof research.work
   if (error) throw Object.assign(new Error(error), {status: 400});
   return {ok: true};
 }
+
+export function researchFollowing(w: ReturnType<typeof research.working>): Following | null {
+  if (!w) return null;
+  return {
+    report: () => {
+      const j = w.job();
+      return {text: `${j.stage}${j.total ? ` ${j.done}/${j.total}` : ''}${j.note ? `: ${j.note}` : ''}`, ...(j.total ? {pct: Math.min(100, Math.round((100 * j.done) / j.total))} : {}), data: {job: j, busy: w.busy()}};
+    },
+    done: w.done,
+  };
+}
 const researching = (start: (project: string, id: string, p: Record<string, unknown>) => unknown) => async (project: string, p: Record<string, unknown>, job: ClaimedJob) => {
   const id = p.research as string;
   await start(project, id, p);
-  return follow(job, research.working(project, id), () => research.stop(project, id));
+  return follow(job, researchFollowing(research.working(project, id)), () => research.stop(project, id));
+};
+
+// Inspiración works on the open project as it goes (its downloads, its processing): a job of another project opens that
+// one first, unless Inspiración or Mi cuenta are busy with the open one (opening another would stop them).
+function openFor(project: string) {
+  if (project === PROJECT) return;
+  if (insp.active() || account.active()) throw Object.assign(new Error('tu equipo está trabajando en Inspiración o Mi cuenta de otro proyecto: espera a que termine'), {status: 409});
+  openProject(project);
+}
+// Until Inspiración has nothing going on, reporting what it's doing (each account's job, the reels in process).
+const inspirationFollowing = (): Following => ({
+  report: () => {
+    const a = insp.activity();
+    const accounts = Object.keys(a.accounts);
+    const reels = Object.keys(a.busy).length;
+    return {text: [accounts.length ? accounts.map((u) => `@${u}`).join(', ') : a.loose ? 'reels sueltos' : '', reels ? `${reels} reel${reels === 1 ? '' : 'es'} en proceso` : ''].filter(Boolean).join(' · ') || 'trabajando', data: a};
+  },
+  done: (async () => {
+    while (insp.active()) await new Promise((r) => setTimeout(r, timing.progress));
+    return null;
+  })(),
+});
+const stopInspiration = () => {
+  const a = insp.activity();
+  for (const u of new Set([...Object.keys(a.accounts), ...a.pipelines])) {
+    try {
+      insp.stopAccount(u);
+    } catch {
+      /* nothing running there now */
+    }
+  }
+};
+const inspiring = (start: (p: Record<string, unknown>) => unknown) => async (project: string, p: Record<string, unknown>, job: ClaimedJob) => {
+  openFor(project);
+  await start(p);
+  return follow(job, inspirationFollowing(), stopInspiration);
 };
 
 const HANDLERS: Record<JobType, Handler> = {
@@ -58,6 +105,14 @@ const HANDLERS: Record<JobType, Handler> = {
   'account.estimate': (project, p) => withProject(project, () => account.estimate(p.limit)),
   'account.refreshCost': (project) => withProject(project, () => account.refreshCost()),
   'inspiration.estimate': (project, p) => withProject(project, () => insp.estimate(p.input, p.limit as number, p.kind as insp.AddKind)),
+  'inspiration.add': inspiring((p) => insp.add(p.input, p.limit, p.kind as insp.AddKind, p.refresh === true)),
+  'inspiration.process': inspiring((p) => insp.processAccount(p.account as string, p)),
+  'inspiration.analyse': inspiring((p) => insp.analyseOne(p.account as string, p.code as string)),
+  'inspiration.refresh': async (project, p) => (openFor(project), await insp.refreshReel(p.account as string, p.code as string), {ok: true}),
+  'inspiration.stop': (project, p) => {
+    if (project !== PROJECT) throw Object.assign(new Error('no tiene nada en marcha'), {status: 409});
+    return (insp.stopAccount(p.account as string), {ok: true});
+  },
   'research.estimate': (project, p) => research.estimate(project, p.research as string),
   'research.propose': researching(research.propose),
   'research.search': researching(research.search),
