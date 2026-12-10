@@ -192,3 +192,11 @@ test('Auditoría: the view, his settings, a report\'s state; a broken document s
   assert.throws(() => cleanJob('audit.run', {slugs: ['../x']}), /elige/);
   assert.throws(() => cleanJob('audit.stop', {report: 'zz'}), /no es válido/);
 });
+
+test('Perfil de audiencia: what a suggestion takes from the page, bounded', () => {
+  assert.deepEqual(cleanJob('audience.suggest', {kind: 'levels', extra: 1}), {type: 'audience.suggest', params: {kind: 'levels'}, ask: true});
+  assert.deepEqual(cleanJob('audience.suggest', {kind: 'problems', pillars: ['Ahorro', 3]}).params, {kind: 'problems', pillars: ['Ahorro']});
+  const w = cleanJob('audience.suggest', {kind: 'wants', only: ['Ahorrar'], wants: [{want: 'Ahorrar', so1: 'x', so2: '', hack: true}, 'no']}).params;
+  assert.deepEqual(w, {kind: 'wants', only: ['Ahorrar'], wants: [{want: 'Ahorrar', so1: 'x', so2: ''}, {}]});
+  assert.throws(() => cleanJob('audience.suggest', {kind: 'otra'}), /no existe/);
+});
