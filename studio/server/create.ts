@@ -9,6 +9,7 @@ import {agentCli} from './agent.ts';
 import {getProfile, newVideoFormat} from './config.ts';
 import {PROJECT_DIR, VIDEOS, seedMissing} from './workspace.ts';
 import {npm} from './platform.ts';
+import {isolating, spawnIsolated} from './isolation.ts';
 import {resolveFormat, scaffold, scaffoldCarousel} from './scaffold.ts';
 import {carouselStyle, newCarouselStyle} from './styles.ts';
 import * as carousel from './carousel.ts';
@@ -54,7 +55,8 @@ export const installing = (slug: string) => installs.has(slug);
 
 function install(slug: string, dir: string, onInstalled?: (slug: string, ok: boolean, log: string) => void) {
   installs.add(slug);
-  const p = npm(['install', '--silent'], {cwd: dir});
+  // Isolated, in a container: what it installs has to run there (Linux), and a package's install scripts are code too.
+  const p = isolating() ? spawnIsolated('render', 'npm', ['install', '--silent'], {cwd: dir}) : npm(['install', '--silent'], {cwd: dir});
   let log = '';
   p.stderr?.on('data', (d: Buffer) => (log = (log + d).slice(-2000)));
   let ended = false;

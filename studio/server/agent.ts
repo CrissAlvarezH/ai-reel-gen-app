@@ -12,7 +12,7 @@ import {GROUP, IS_MAC, IS_WIN, killTree, needsShell} from './platform.ts';
 import {appConfig, setAppConfig, ROOT} from './workspace.ts';
 import {killServer, startServer} from './opencode-server.ts';
 import type {OpenCodeTurn} from './opencode-turn.ts';
-import {agentEnv, jobEnv, jobModel, meterClaude} from './isolation.ts';
+import {agentEnv, isolating, jobEnv, jobModel, meterClaude, spawnIsolated} from './isolation.ts';
 
 // What a turn's output means, whatever CLI produced it.
 export type AgentEvent =
@@ -261,6 +261,9 @@ async function locate(name: string, known: string[]): Promise<string | null> {
   return known.find(executable) ?? null;
 }
 
+// The runner's image carries Claude Code only (studio/container/Dockerfile).
+const ONLY_CLAUDE = 'con el aislamiento en contenedores los agentes corren con Claude Code';
+
 /* ───── Claude Code ───── */
 
 const HOME = os.homedir();
@@ -314,7 +317,8 @@ export const claude: AgentCli = {
     if (resume) args.push('--resume', resume);
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    const proc = start(claudePath ?? 'claude', args, {cwd, env: agentEnv(env)});
+    // Isolated (the central motor), the turn runs in its job's container, with the claude of the image.
+    const proc = isolating() ? spawnIsolated('agent', 'claude', args, {cwd, env, claude: true}) : start(claudePath ?? 'claude', args, {cwd, env: agentEnv(env)});
     meterClaude(proc.stdout);
     if (asks) {
       proc.stdin.on('error', () => {}); // an answer to a turn that just ended
@@ -654,6 +658,7 @@ export const codex: AgentCli = {
       ...(resume ? [resume] : []),
       '-',
     ];
+    if (isolating()) throw new Error(ONLY_CLAUDE);
     const proc = start(codexPath ?? 'codex', args, {cwd, env: jobEnv(env)});
     proc.stdin.end(prompt);
     return proc;
@@ -890,6 +895,7 @@ export const opencode: AgentCli = {
 
   turn({prompt, systemPrompt, resume, cwd, env, model, effort}) {
     // Its own process (see opencode-turn.ts): a stop and the stream work like any other CLI's.
+    if (isolating()) throw new Error(ONLY_CLAUDE);
     const proc = start(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(import.meta.dirname, 'opencode-turn.ts')], {cwd, env: jobEnv(env)});
     const t: OpenCodeTurn = {bin: opencodePath ?? 'opencode', prompt, systemPrompt, resume, model, effort};
     // Stopped before it has read all this (the turn plus its system prompt don't fit the pipe's buffer): the write fails, and unhandled it would take the studio down.

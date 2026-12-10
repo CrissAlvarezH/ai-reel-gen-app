@@ -6,7 +6,8 @@
 //
 // The central motor (CENTRAL, the cloud's docs/motor-central.md §3) takes every user's jobs: a project that isn't on its
 // disk comes from the account first (in its owner's folder), each job gets its owner's keys for itself alone
-// (isolation.ts runIsolated, the door the container will come in by), and a project with no job in KEEP_DAYS leaves
+// (isolation.ts runIsolated; with REEL_STUDIO_ISOLATION=docker, what runs the agent's or the user's code goes in a
+// container of its own: spawnIsolated), and a project with no job in KEEP_DAYS leaves
 // the disk (sweepIdle): the account has all of it. It runs several at once, up to its slots of each class (SLOTS, §4),
 // telling the account which are free when it claims; each job runs on the Claude credential its owner's plan allows
 // (§5), and when it ends the motor reports what it used (§6).
@@ -29,7 +30,7 @@ import * as scriptCheck from './script-check.ts';
 import * as hookCheck from './hook-check.ts';
 import {listSlugs} from './reels.ts';
 import * as syncQueue from './sync-queue.ts';
-import {currentJob, meter, runIsolated, setUsageFile, type JobScope, type UsageEvent} from './isolation.ts';
+import {currentJob, isolating, meter, prepareRunner, runIsolated, setUsageFile, type JobScope, type UsageEvent} from './isolation.ts';
 import {CENTRAL, KEEP_DAYS, PROJECT, ROOT, SLOTS, evictProject, listProjects, openProject, ownerOf, projectDir, withProject} from './workspace.ts';
 import {JOB_CLASSES, cleanJob, jobClass, type ClaimedJob, type JobClass, type JobType} from '../shared/docs/jobs.ts';
 
@@ -409,6 +410,8 @@ let refused = false;
 export function startJobs() {
   if (started) return;
   started = true;
+  if (isolating()) void prepareRunner();
+  else if (CENTRAL) console.warn('[motor] sin aislamiento (REEL_STUDIO_ISOLATION=none): los agentes y renders de todos corren en este equipo');
   if (CENTRAL) setInterval(() => void Promise.resolve().then(() => sweepIdle()).catch((e) => console.warn('[motor] no pude liberar proyectos:', (e as Error).message)), 60 * 60_000).unref();
   void (async () => {
     for (;;) {

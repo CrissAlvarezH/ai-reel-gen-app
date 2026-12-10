@@ -10,14 +10,13 @@
 //
 // Reordering, adding or duplicating a slide only changes the draft; the agent (or Renderizar) makes the next version.
 import crypto from 'node:crypto';
-import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {CarouselDetail, CarouselSlide, CarouselSlideEntry, CarouselVersion, CommentSlide, ProgressStep, PublicationKind} from '../shared/types.ts';
 import {readJson, writeJson} from './platform.ts';
 import {VIDEOS} from './workspace.ts';
 import {createdOf} from './created.ts';
-import {currentJob, jobEnv, meter} from './isolation.ts';
+import {currentJob, isolating, meter, spawnIsolated} from './isolation.ts';
 import {SLIDE_ID, scriptOf, slidesOf} from '../shared/docs/audit.ts';
 import {pngSize, zip} from '../shared/docs/zip.ts';
 
@@ -279,12 +278,15 @@ export function removeSlide(slug: string, id: string) {
 export function render(slug: string, note: string, onDone: (r: {ok: boolean; version?: string; error?: string}) => void) {
   const dir = dirOf(slug);
   if (renders.has(slug)) throw httpError(409, 'ya se está renderizando');
-  if (installs.has(slug) || !fs.existsSync(path.join(dir, 'node_modules', '.bin', 'remotion'))) throw httpError(409, 'aún se están instalando sus dependencias');
+  // In a container its dependencies are installed there first if they aren't (a carousel that came from the account
+  // has none): those of this computer wouldn't run on Linux.
+  if (installs.has(slug) || (!isolating() && !fs.existsSync(path.join(dir, 'node_modules', '.bin', 'remotion')))) throw httpError(409, 'aún se están instalando sus dependencias');
   if (!manifest(slug).slides.length) throw httpError(400, 'el carrusel no tiene láminas todavía');
   const job = {log: ''};
   renders.set(slug, job);
   failed.delete(dir);
-  const p = spawn('bash', ['render.sh', note.slice(0, 200)], {cwd: dir, env: jobEnv()});
+  const args = isolating() ? ['-c', '[ -x node_modules/.bin/remotion ] || npm install --no-audit --no-fund --silent; exec bash render.sh "$1"', 'render'] : ['render.sh'];
+  const p = spawnIsolated('render', 'bash', [...args, note.slice(0, 200)], {cwd: dir});
   // Its seconds go to the job that asked for it (the central motor charges them).
   const by = currentJob();
   const started = Date.now();

@@ -261,6 +261,40 @@ cd studio && REEL_STUDIO_MOTOR_TOKEN=<token> REEL_STUDIO_WORKSPACE=<carpeta> npm
 - Each job gets its owner's keys from the account for itself alone (`server/isolation.ts`): never the workspace's `.env`.
   The motor has no keys of its own, and doesn't run schedules or automatic audits: only what the web asks for.
 
+#### Jobs in containers
+On the central motor, what runs the agent's or a user's code goes in a container of its own, made for it and removed
+when it ends, is stopped or runs out of time (`server/isolation.ts` `spawnIsolated`): an agent's turn (Claude Code, in
+chats and automations), a carousel's `render.sh` and a video's `npm install`. Downloads, estimates and edits run in the
+motor as always. The container gets its project's folder (read-write) and the shared files (`tools/`, templates,
+`scripts/`, styles, formats, skills, `CLAUDE.md`, `config/`; read-only) at the same paths, its owner's keys and the
+job's Claude credential as its environment (never in a file nor in `docker run`'s arguments), limits of CPU, memory and
+time, internet but no local network, and a user that isn't root with no capabilities. Never the workspace's `.env`,
+`.reel-studio/` or another user's folder. Claude's one-off answers with no tools (analyses, reviews) stay in the motor.
+```
+studio/scripts/build-runner-image.sh            # reel-studio-runner:latest (≈2.4 GB): Node 22, Python with tools/' requirements,
+                                                # ffmpeg, Remotion's headless Chrome, Claude Code
+cd studio && REEL_STUDIO_ISOLATION=docker REEL_STUDIO_MOTOR_TOKEN=<token> REEL_STUDIO_WORKSPACE=<carpeta> npm run motor
+```
+- `REEL_STUDIO_ISOLATION`: `docker` or `none` (the default: the desktop app and a motor on its owner's Mac run
+  everything here, as before). Anything else stops the motor. With `docker`, agents are Claude Code only (the image's).
+- `REEL_STUDIO_RUNNER_IMAGE` (`reel-studio-runner:latest`), `REEL_STUDIO_RUNNER_NETWORK` (`reel-studio-jobs`, made at
+  start: a bridge with no traffic between containers), `REEL_STUDIO_DOCKER` (the docker CLI, `docker`).
+- `REEL_STUDIO_RUNNER_AGENT` (`cpus=2,memory=4g,minutes=60`) and `REEL_STUDIO_RUNNER_RENDER`
+  (`cpus=4,memory=6g,minutes=60`): limits by class; CPUs never past what docker's machine has.
+- The build takes `CLAUDE_CODE_VERSION` (`latest`) and `WITH_WHISPER=0` (without faster-whisper and yt-dlp).
+- The network: the entrypoint (`studio/container/entrypoint.sh`) closes private, link-local (cloud metadata), CGNAT,
+  multicast and reserved ranges and this computer's own addresses inside the container's network namespace, then drops
+  root and every capability, so the job can't open them again. It works the same on Linux and on Docker Desktop or
+  colima on macOS, where `host.docker.internal` and the VM's gateway are private addresses too. On Linux the host's
+  services that listen on a public address are closed too (its addresses go in the list); the motor itself listens on
+  127.0.0.1 only.
+- In the container the agent can't reach the motor's local API (`tools/ideas.py`, `research.py`, `social.py` need it):
+  those tools don't work there yet.
+- Its Claude sessions (for `--resume`) and npm's cache stay in the project's `.reel-studio/.cache/`, out of the sync.
+  When it ends, the links it left in its project pointing out of it are removed (the motor reads its files outside).
+- `REEL_STUDIO_DOCKER_TEST=1 REEL_STUDIO_DOCKER_TEST_DIR=~/… node --test server/isolation-docker.test.ts` checks it
+  with the real image (Claude Code runs, what it sees, the network, a carousel rendered); nothing is spent.
+
 ## Rebuild a reel's media
 Renders (`out/`), WAVs in `public/` and downloaded photos (`assets/src/`) are not committed.
 ```
