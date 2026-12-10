@@ -28,7 +28,7 @@ import * as sources from './sources.ts';
 import {IS_MAC, PY, readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
 import {PROJECT, ROOT, VIDEOS, listProjects, onChange as onWorkspaceChange, projectDir, rel, resource, withProject} from './workspace.ts';
-import {runsElsewhere} from './cloud.ts';
+import {reportRun, runsElsewhere} from './cloud.ts';
 
 const KEEP_RUNS = 50;
 
@@ -116,10 +116,14 @@ export const remove = (id: string) => {
   return v;
 };
 export function runNow(id: string) {
-  const a = found(read(fileOf(PROJECT)), id);
-  if (isRunning(id)) throw httpError(409, 'ya está en marcha');
-  start(PROJECT, a, 'manual');
+  runIn(PROJECT, id);
   return view();
+}
+// "Ejecutar ahora" in a project, open or not (the web asks the motor through a job). Its run's id.
+export function runIn(project: string, id: string) {
+  const a = found(read(fileOf(project)), id);
+  if (isRunning(id)) throw httpError(409, 'ya está en marcha');
+  return start(project, a, 'manual');
 }
 // An agent stops now. A download already paid for finishes first (it can't be cut short), and no other step follows.
 export function stop(run: string) {
@@ -254,7 +258,18 @@ function patchRun(file: string, id: string, fn: (r: AutomationRun) => void) {
   fn(r);
   writeJson(file, s);
   notify();
+  report(file, id);
 }
+
+// Each change of a run goes to the account too, for the web (server/cloud.ts reportRun).
+const report = (file: string, id: string) =>
+  reportRun(path.dirname(file), id, () => {
+    try {
+      return read(file).runs.find((x) => x.id === id) ?? null;
+    } catch {
+      return null;
+    }
+  });
 
 function finish(id: string, state: AutomationRunState, error?: string) {
   const a = active.get(id);
@@ -397,7 +412,9 @@ function start(project: string, a: Automation, trigger: AutomationRun['trigger']
   const awake = IS_MAC ? spawn('caffeinate', ['-i', '-w', String(process.pid)], {stdio: 'ignore'}).on('error', () => {}) : null;
   active.set(id, {automation: a.id, project, root: ROOT, file, chat: null, awake});
   notify();
+  report(file, id);
   runStep(id, a.name, a.steps, 0, '');
+  return id;
 }
 
 /* ───── The clock ───── */
