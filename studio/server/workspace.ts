@@ -79,9 +79,10 @@ export function parseSlots(v: unknown): Record<JobClass, number> {
 export const SLOTS = parseSlots(process.env.REEL_STUDIO_SLOTS || motorConfig().slots);
 
 // The service's own keys, which only the central motor has: the Claude API key of the jobs whose plan runs them on
-// the service's credential, and the scraper's for the users who have none (used in this process only, never handed
-// to a job's processes). REEL_STUDIO_SERVICE_ANTHROPIC_API_KEY…, or {serviceKeys} in motor.json.
-export const SERVICE_KEY_NAMES = ['ANTHROPIC_API_KEY', 'SCRAPECREATORS_API_KEY', 'APIFY_TOKEN'] as const;
+// the service's credential, and the scraper's and ElevenLabs' for the users who have none (used in this process only —
+// a job's container reaches them through its gate, server/gate.ts — never handed to a job's processes).
+// REEL_STUDIO_SERVICE_ANTHROPIC_API_KEY…, or {serviceKeys} in motor.json.
+export const SERVICE_KEY_NAMES = ['ANTHROPIC_API_KEY', 'SCRAPECREATORS_API_KEY', 'APIFY_TOKEN', 'ELEVENLABS_API_KEY'] as const;
 export const serviceKey = (name: string): string | null => {
   if (!CENTRAL || !(SERVICE_KEY_NAMES as readonly string[]).includes(name)) return null;
   return (process.env[`REEL_STUDIO_SERVICE_${name}`] || motorConfig().serviceKeys?.[name] || '').trim() || null;

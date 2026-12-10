@@ -3,8 +3,8 @@
 // every process it starts: jobEnv). What runs something written by the user or by the agent — an agent's turn (chats
 // and automations), a carousel's render.sh, a video's npm install — starts through spawnIsolated: with
 // REEL_STUDIO_ISOLATION=docker it runs in a container of its own (docker run --rm) that gets the job's project folder
-// (read-write), what the app shares (tools, templates, styles, skills…) read-only, at the same paths as here, and the
-// job's keys as its environment, and nothing else: no other project, no file of this computer, no local network
+// (read-write), what the app shares (tools, templates, styles, skills…) read-only, at the same paths as here, and its
+// job's gate instead of keys (below), and nothing else: no other project, no file of this computer, no local network
 // (container/entrypoint.sh closes it), as a user that isn't root, with limits of CPU, memory and time per class. With
 // none (the default: the desktop app, a motor on its owner's Mac) it runs right here, as always.
 //
@@ -15,6 +15,10 @@
 // The same answer brings the job's Claude credential (§5): the one its owner's plan allows (a subscription's token,
 // their own API key or the service's, which is this motor's). Only a Claude process of that job gets it (agentEnv),
 // and what each of the job's processes uses is metered here (meter) for the account to charge (§6).
+//
+// A job's container never gets a real key: it gets its job's gate (server/gate.ts), an address on this motor and a
+// token of its own that's good while the job runs (gateVars). Through it its Claude, its tools' services and this
+// motor's API (only its project) work, with the keys added outside the container and what they use metered there.
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
@@ -36,18 +40,45 @@ export type JobCredential = {kind: Credential; env: Record<string, string>; mode
 export type UsageKind = 'agent_tokens' | 'render_seconds' | 'scrape_items' | 'tts_chars';
 export type UsageEvent = {kind: UsageKind; amount?: number; model?: string; credential?: Credential; input?: number; output?: number; cacheRead?: number; cacheWrite?: number; provider?: string};
 
-export type JobScope = {job: ClaimedJob; project: string; keys: Record<string, string>; claude: JobCredential | null; usage: Map<string, UsageEvent>};
+// token: its gate's (with isolation on the central motor). holds: what its work left going in the background (a research
+// searching…), which the job waits for before it ends, so what that spends is the job's.
+export type JobScope = {job: ClaimedJob; project: string; keys: Record<string, string>; claude: JobCredential | null; usage: Map<string, UsageEvent>; token?: string; holds: Set<Promise<unknown>>};
 const scope = new AsyncLocalStorage<JobScope>();
 
 // The job whose work this is (it carries across awaits, timers and what that work starts in the background), or null.
 export const currentJob = () => scope.getStore() ?? null;
+// fn as work of that job (the gate runs a call of its container's this way).
+export const inJob = <T>(s: JobScope, fn: () => T): T => scope.run(s, fn);
+
+// The live jobs by their gate's token: only while the job runs.
+const tokens = new Map<string, JobScope>();
+export const jobOfToken = (token: string) => (token.length >= 32 ? (tokens.get(token) ?? null) : null);
+
+// Background work of the current job: it ends when that does.
+export function hold(p: Promise<unknown>) {
+  const s = currentJob();
+  if (!s) return;
+  const kept = p.catch(() => {}).finally(() => s.holds.delete(kept));
+  s.holds.add(kept);
+}
+// Until the job's background work has ended (and what that started).
+export async function settled(s: JobScope) {
+  while (s.holds.size) await Promise.all([...s.holds]);
+}
 
 // Only the keys the app knows, so a key of the account meant for something else (the agent's own credential, which the
 // owner's plan decides) can't slip into a job's process.
 export const knownKeys = (keys: Record<string, unknown>) => Object.fromEntries(Object.entries(keys).filter(([name, v]) => Object.hasOwn(KEYS, name) && typeof v === 'string' && v));
 
-export function runIsolated<T>(job: ClaimedJob, project: string, keys: Record<string, string>, work: () => Promise<T> | T, claude: JobCredential | null = null): Promise<T> {
-  return scope.run({job, project, keys: knownKeys(keys) as Record<string, string>, claude, usage: new Map()}, async () => work());
+// With isolation on the central motor the job gets its gate's token, gone when its work ends.
+export async function runIsolated<T>(job: ClaimedJob, project: string, keys: Record<string, string>, work: () => Promise<T> | T, claude: JobCredential | null = null): Promise<T> {
+  const s: JobScope = {job, project, keys: knownKeys(keys) as Record<string, string>, claude, usage: new Map(), holds: new Set()};
+  if (CENTRAL && isolating()) tokens.set((s.token = randomBytes(32).toString('base64url')), s);
+  try {
+    return await scope.run(s, async () => work());
+  } finally {
+    if (s.token) tokens.delete(s.token);
+  }
 }
 
 // What no process of a job may inherit from this one on the central motor: the motor's own credential and keys, and
@@ -74,18 +105,48 @@ export const setUsageFile = (fn: (s: JobScope) => string) => void (usageFile = f
 
 // The environment of a Claude process: the job's, with its credential and nothing else. On the central motor a Claude
 // process outside a job, or of a job with no credential, doesn't start: it would run on this computer's own login.
-// CLAUDE_CODE_SUBPROCESS_ENV_SCRUB keeps the credential out of what the agent runs (its Bash, hooks).
+// CLAUDE_CODE_SUBPROCESS_ENV_SCRUB keeps the credential out of what the agent runs (its Bash, hooks), but not out of
+// /proc/<pid>/environ of the Claude process, which they can read (same user): that's why a container gets its gate
+// instead (gateVars).
 export const agentEnv = (env: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => jobEnv(agentVars(env));
 // What agentEnv adds: env and, on the central motor, the job's Claude credential.
 export function agentVars(env: Record<string, string | undefined> = {}): Record<string, string | undefined> {
   if (!CENTRAL) return {...env};
-  const c = currentJob()?.claude;
+  return {...env, ...claudeCredential().env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'};
+}
+// The current job's Claude credential, as the variables the CLI takes (ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN),
+// or why it can't run an agent.
+export function claudeCredential(s: JobScope | null = currentJob()): {kind: Credential; env: Record<string, string>} {
+  const c = s?.claude;
   if (!c) throw Object.assign(new Error('el motor central no corre agentes fuera de un trabajo'), {status: 409});
   if ('error' in c) throw Object.assign(new Error(c.error), {status: 402});
   const key = c.kind === 'service' ? serviceKey('ANTHROPIC_API_KEY') : null;
   if (c.kind === 'service' && !key) throw Object.assign(new Error('el servicio no tiene su clave de Claude configurada: avísale a soporte'), {status: 503});
-  return {...env, ...(key ? {ANTHROPIC_API_KEY: key} : c.env), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'};
+  return {kind: c.kind, env: key ? {ANTHROPIC_API_KEY: key} : c.env};
 }
+
+// Where the job gates listen, as a container reaches them (server/gate.ts sets it when it opens): the name of the
+// gate's host in the container, the address docker maps it to (--add-host) and its port.
+export type GateAddress = {host: string; ip: string; port: number};
+let gateAt: GateAddress | null = null;
+export const setGateAddress = (a: GateAddress | null) => void (gateAt = a);
+export const gateAddress = () => gateAt;
+
+// What a job's container gets instead of keys: its gate (the motor's API for its tools, REEL_STUDIO_URL, with the
+// token in the path), the names of the keys the gate has for it (REEL_STUDIO_GATE_KEYS: tools/keys.py says which are
+// missing) and, for Claude, the gate as its API with the token as its key. Never a real key, the motor's API or
+// REEL_STUDIO_USAGE (the gate meters the voice itself).
+export function gateVars(s: JobScope, claude: boolean): Record<string, string> {
+  if (!s.token || !gateAt) throw Object.assign(new Error('la puerta de los trabajos no está abierta en el motor: revisa su log'), {status: 503});
+  const base = `http://${gateAt.host}:${gateAt.port}/j/${s.token}`;
+  const names = Object.keys(KEYS).filter((n) => s.keys[n] || serviceKey(n));
+  const out: Record<string, string> = {REEL_STUDIO_CENTRAL: '1', REEL_STUDIO_URL: base, REEL_STUDIO_GATE: base, REEL_STUDIO_GATE_KEYS: names.join(',')};
+  if (!claude) return out;
+  claudeCredential(s); // the job has one, or its agent doesn't start
+  return {...out, ANTHROPIC_BASE_URL: `${base}/anthropic`, ANTHROPIC_API_KEY: s.token, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'};
+}
+// Claude processes whose tokens the gate meters (a container's): not again from their output.
+export const meteredByGate = new WeakSet<object>();
 
 // The model a Claude turn of this job runs on: as asked, unless the job's plan doesn't allow it (then its best).
 export function jobModel(model: string | undefined): string | undefined {
@@ -236,6 +297,7 @@ export type ContainerSpec = {
   cwd: string;
   env: string[]; // only the names: the values go in docker's own environment, never in its arguments (ps would show them)
   labels: Record<string, string>;
+  hosts?: Record<string, string>; // name → address in its /etc/hosts (the job's gate)
   command: string[];
 };
 
@@ -258,6 +320,7 @@ export function dockerArgs(s: ContainerSpec): string[] {
     ...CAPS.flatMap((c) => ['--cap-add', c]),
     '--security-opt', 'no-new-privileges',
     '--hostname', 'reel-job',
+    ...Object.entries(s.hosts ?? {}).flatMap(([n, ip]) => ['--add-host', `${n}:${ip}`]),
     ...s.mounts.flatMap((m) => ['--mount', mountArg(m)]),
     '--workdir', s.cwd,
     ...s.env.flatMap((n) => ['--env', n]),
@@ -301,6 +364,7 @@ export function containerEnv(project: string, vars: Record<string, string | unde
     REEL_RUNNER_UID: String(user.uid),
     REEL_RUNNER_GID: String(user.gid),
     REEL_RUNNER_BLOCK: hostAddresses().join(' '),
+    ...(gateAt && vars.REEL_STUDIO_GATE ? {REEL_RUNNER_GATE_PORT: String(gateAt.port)} : {}),
   };
   // Docker's own client reads these from the same environment (HOME, PATH…): they stay its own, and the container's
   // come from the image and the entrypoint (HOME is /tmp/home there).
@@ -370,10 +434,13 @@ export function spawnIsolated(cls: RunnerClass, file: string, args: string[], op
   const mounts = mountsFor(ROOT, dir, userRoot(project));
   const cwd = path.resolve(opts.cwd);
   if (cwd !== ROOT && !mounts.some((m) => cwd === m.dst || cwd.startsWith(m.dst + path.sep))) throw new Error(`${cwd} no está a la vista del contenedor`);
-  const env = containerEnv(dir, jobVars(opts.claude ? agentVars(opts.env) : opts.env));
+  // A job of the central motor gets its gate, never keys; anything else (no job) what it has, as before.
+  const gated = !!job?.token;
+  const env = containerEnv(dir, gated ? {...opts.env, ...gateVars(job, !!opts.claude)} : jobVars(opts.claude ? agentVars(opts.env) : opts.env));
   const limits = {...CONFIG.limits[cls], cpus: Math.min(CONFIG.limits[cls].cpus, cpusHere)};
   const name = `reel-${cls}-${(job?.job.id ?? 'local').replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 24)}-${randomBytes(4).toString('hex')}`;
-  const spec: ContainerSpec = {name, image: CONFIG.image, network: CONFIG.network, limits, mounts, cwd, env: Object.keys(env), labels: {[LABEL]: cls, 'reel-studio.job': job?.job.id ?? ''}, command: [file, ...args]};
+  const hosts = gated && gateAt ? {[gateAt.host]: gateAt.ip} : undefined;
+  const spec: ContainerSpec = {name, image: CONFIG.image, network: CONFIG.network, limits, mounts, cwd, env: Object.keys(env), labels: {[LABEL]: cls, 'reel-studio.job': job?.job.id ?? ''}, hosts, command: [file, ...args]};
   fs.mkdirSync(env.CLAUDE_CONFIG_DIR, {recursive: true});
   fs.mkdirSync(env.npm_config_cache, {recursive: true});
   live.add(name);
@@ -392,11 +459,15 @@ export function spawnIsolated(cls: RunnerClass, file: string, args: string[], op
     dropEscapingLinks(dir);
   };
   p.on('exit', end).on('error', end);
+  if (gated && opts.claude) meteredByGate.add(p);
   return p;
 }
 
 const run = (args: string[], timeout = 15_000) =>
   new Promise<string>((resolve, reject) => execFile(docker(), args, {timeout, env: clientEnv()}, (err, stdout, stderr) => (err ? reject(new Error(String(stderr).trim() || err.message)) : resolve(String(stdout).trim()))));
+
+// The address of the jobs' network on this computer (its gateway): where the gate listens on Linux. '' if none.
+export const networkGateway = () => run(['network', 'inspect', '--format', '{{range .IPAM.Config}}{{.Gateway}} {{end}}', CONFIG?.network ?? 'reel-studio-jobs']).then((v) => v.split(' ').find((x) => /^\d+\.\d+\.\d+\.\d+$/.test(x)) ?? '', () => '');
 
 // Before taking jobs with isolation: docker answers, the image is there, the jobs' network exists (made here if not:
 // a bridge of its own, with no traffic between its containers), and the containers a previous run left are gone.

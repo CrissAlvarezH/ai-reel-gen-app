@@ -1,8 +1,8 @@
 // Jobs in containers (the cloud's docs/motor-central.md §3, isolation.ts): what docker run gets for each process that
 // runs the agent's or the user's code on the central motor — its project read-write and the shared files read-only at
-// the same paths, nothing of other users or of this computer, its owner's keys as names in the arguments and values in
-// the environment, limits by class, its own network — and that the container goes when its process ends or runs out of
-// time. A fake docker that records each call; isolation-docker.test.ts runs the real one.
+// the same paths, nothing of other users or of this computer, never a real key (its job's gate instead: gate.ts),
+// names only in the arguments and values in the environment, limits by class, its own network — and that the container
+// goes when its process ends or runs out of time. A fake docker that records each call; isolation-docker.test.ts runs the real one.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,6 +38,8 @@ const workspace = await import('./workspace.ts');
 const isolation = await import('./isolation.ts');
 const {claude, codex} = await import('./agent.ts');
 await import('./motor-jobs.ts'); // where a job's tools write what they used (REEL_STUDIO_USAGE)
+const GATE = {host: 'reel-gate', ip: 'host-gateway', port: 4999};
+isolation.setGateAddress(GATE); // gate.ts, once open
 
 const PROJECT = '11111111-2222-4333-8444-555555555555';
 workspace.placeProject(PROJECT, 7);
@@ -120,7 +122,7 @@ test('docker run: limits, its own network, no root powers, and the keys only by 
   assert.ok(!args.includes('--privileged') && !args.some((a) => a.startsWith('--network=host')));
 });
 
-test("an agent's turn in a job runs in its container, with its owner's keys and none of this computer's", async () => {
+test("an agent's turn in a job runs in its container, with its gate instead of any key", async () => {
   reset();
   const credential = {kind: 'own_key' as const, env: {ANTHROPIC_API_KEY: 'sk-ant-de-ana'}, models: []};
   const p = await isolation.runIsolated(
@@ -143,12 +145,19 @@ test("an agent's turn in a job runs in its container, with its owner's keys and 
   assert.ok(flag(run.args, '--mount').some((m) => m === `type=bind,src=${project},dst=${project}`));
 
   const names = flag(run.args, '--env');
-  assert.equal(run.env.ELEVENLABS_API_KEY, 'sk-de-ana', "its owner's key, in docker's environment");
-  assert.ok(names.includes('ELEVENLABS_API_KEY'));
-  assert.equal(run.env.ANTHROPIC_API_KEY, 'sk-ant-de-ana', "and the Claude credential its owner's plan gave the job");
-  assert.equal(run.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, '1');
-  assert.ok(!run.args.some((a) => a.includes('sk-de-ana') || a.includes('sk-ant-de-ana')), 'never in the arguments');
-  assert.match(run.env.REEL_STUDIO_USAGE ?? '', new RegExp(`^${project}/`), "where its tools write what they used, inside what it sees");
+  const values = Object.values(run.env).join('\n');
+  assert.ok(!values.includes('sk-de-ana') && !values.includes('sk-ant-de-ana'), "neither its owner's keys nor its Claude credential go in");
+  const base = run.env.REEL_STUDIO_GATE;
+  const token = run.env.ANTHROPIC_API_KEY;
+  assert.ok(token.length >= 32 && base === `http://reel-gate:4999/j/${token}`, 'its gate, with its token');
+  assert.equal(run.env.ANTHROPIC_BASE_URL, `${base}/anthropic`, 'its Claude goes through the gate');
+  assert.equal(run.env.REEL_STUDIO_URL, base, "its tools and curl reach this motor's API only by the gate");
+  assert.equal(run.env.REEL_STUDIO_GATE_KEYS, 'ELEVENLABS_API_KEY', 'the names of the keys the gate has for it');
+  assert.equal(run.env.REEL_RUNNER_GATE_PORT, '4999', 'the one port its firewall leaves open');
+  assert.deepEqual(flag(run.args, '--add-host'), ['reel-gate:host-gateway']);
+  assert.ok(names.includes('ANTHROPIC_BASE_URL') && !run.args.some((a) => a.includes(token)), 'never in the arguments');
+  assert.equal(run.env.REEL_STUDIO_USAGE, undefined, 'the gate meters the voice: no file the agent could write');
+  assert.equal(isolation.jobOfToken(token), null, 'the token is good only while its job runs');
   assert.ok(!names.includes('REEL_STUDIO_MOTOR_TOKEN') && !names.includes('PATH'), "nothing of this process's own environment");
   assert.ok(!Object.values(run.env).includes('sk-del-motor') && !Object.values(run.env).includes('credencial-del-motor'));
   assert.equal(run.env.REEL_STUDIO_CENTRAL, '1');
@@ -161,6 +170,15 @@ test("an agent's turn in a job runs in its container, with its owner's keys and 
   const name = flag(run.args, '--name')[0];
   assert.match(name, /^reel-agent-j-agente-[0-9a-f]{8}$/);
   assert.deepEqual(rm?.args, ['rm', '-f', name], 'its container goes with it');
+});
+
+test('a central job with no gate open runs no container', async () => {
+  isolation.setGateAddress(null);
+  try {
+    await assert.rejects(isolation.runIsolated(job('j-sin-puerta'), PROJECT, {}, () => isolation.spawnIsolated('render', 'bash', ['x'], {cwd: project})), /puerta/);
+  } finally {
+    isolation.setGateAddress(GATE);
+  }
 });
 
 test('only Claude Code runs in a container', () => {

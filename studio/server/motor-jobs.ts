@@ -31,8 +31,9 @@ import * as hookCheck from './hook-check.ts';
 import {chatTurn} from './chat-job.ts';
 import {listSlugs} from './reels.ts';
 import * as syncQueue from './sync-queue.ts';
-import {currentJob, isolating, meter, prepareRunner, runIsolated, setUsageFile, type JobScope, type UsageEvent} from './isolation.ts';
-import {CENTRAL, KEEP_DAYS, PROJECT, ROOT, SLOTS, evictProject, listProjects, openProject, ownerOf, projectDir, withProject} from './workspace.ts';
+import {currentJob, isolating, meter, prepareRunner, runIsolated, setUsageFile, settled, type JobScope, type UsageEvent} from './isolation.ts';
+import {openFor, openGate} from './gate.ts';
+import {CENTRAL, KEEP_DAYS, PROJECT, ROOT, SLOTS, evictProject, listProjects, ownerOf, projectDir, withProject} from './workspace.ts';
 import {JOB_CLASSES, cleanJob, jobClass, type ClaimedJob, type JobClass, type JobType} from '../shared/docs/jobs.ts';
 
 type Handler = (project: string, params: Record<string, unknown>, job: ClaimedJob) => unknown;
@@ -54,13 +55,18 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms).unref());
 // as it does. Meanwhile it says how it goes (which also keeps the job its own: its lease) and stops it if the web asked
 // to; at the end, the error it saved, if any, is the job's.
 export type Following = {report: () => {text: string; pct?: number; data: unknown}; done: Promise<string | null>};
+// What each running job last said it was doing (follow), so waiting for what it left going doesn't wipe it.
+type Progress = {text: string; pct?: number; data?: unknown};
+const reported = new Map<string, Progress>();
 export async function follow(job: ClaimedJob, w: Following | null, stop: () => void) {
   if (!w) return {ok: true};
   let ended = false;
   const done = w.done.finally(() => void (ended = true));
   while (!ended) {
     const r = w.report();
-    const {cancel} = await cloud.motorApi.progress(job.id, {...r, text: r.text.slice(0, 300)}).catch(() => ({cancel: false}));
+    const said = {...r, text: r.text.slice(0, 300)};
+    reported.set(job.id, said);
+    const {cancel} = await cloud.motorApi.progress(job.id, said).catch(() => ({cancel: false}));
     if (cancel) stop();
     await Promise.race([done, new Promise((r) => setTimeout(r, timing.progress))]); // not unref'd: a job is going on
   }
@@ -85,13 +91,7 @@ const researching = (start: (project: string, id: string, p: Record<string, unkn
   return follow(job, researchFollowing(research.working(project, id)), () => research.stop(project, id));
 };
 
-// Inspiración works on the open project as it goes (its downloads, its processing): a job of another project opens that
-// one first, unless Inspiración or Mi cuenta are busy with the open one (opening another would stop them).
-function openFor(project: string) {
-  if (project === PROJECT) return;
-  if (insp.active() || account.active()) throw Object.assign(new Error('tu equipo está trabajando en Inspiración o Mi cuenta de otro proyecto: espera a que termine'), {status: 409});
-  openProject(project);
-}
+// Inspiración works on the open project as it goes: a job of another project opens that one first (gate.ts openFor).
 // Until Inspiración has nothing going on, reporting what it's doing (each account's job, the reels in process).
 const inspirationFollowing = (): Following => ({
   report: () => {
@@ -147,8 +147,8 @@ const auditing = (project: string): Following => ({
 });
 
 // An answer that takes minutes (the agent thinking): the job says it's still on it meanwhile, which keeps it its own.
-export async function answering<T>(job: ClaimedJob, work: Promise<T>, text = 'pensando') {
-  const beat = setInterval(() => void cloud.motorApi.progress(job.id, {text}).catch(() => {}), 30_000);
+export async function answering<T>(job: ClaimedJob, work: Promise<T>, text: string | (() => Progress) = 'pensando') {
+  const beat = setInterval(() => void cloud.motorApi.progress(job.id, typeof text === 'string' ? {text} : text()).catch(() => {}), 30_000);
   try {
     return await work;
   } finally {
@@ -303,7 +303,8 @@ export function usageOf(s: JobScope, tag: string): (UsageEvent & {key: string})[
   } catch {
     /* none */
   }
-  for (const l of lines) {
+  // With a gate the voice is metered there: the file, which the job's agent could write, doesn't count.
+  for (const l of s.token ? [] : lines) {
     try {
       const e = JSON.parse(l) as {kind?: unknown; amount?: unknown; provider?: unknown};
       // Only the voice's characters come this way; the job's tokens, renders and scraping the motor measures itself.
@@ -357,7 +358,14 @@ export async function runJob(job: ClaimedJob) {
     const got = CENTRAL ? await cloud.motorApi.keys(job.id) : {keys: {}};
     if (CENTRAL) fs.mkdirSync(path.dirname(usagePath({job, project})), {recursive: true});
     const here = project;
-    result = (await runIsolated(job, here, got.keys, () => ((scope = currentJob()), HANDLERS[type](here, params, job)), got.credential ?? null)) ?? null;
+    // What its agent left going in the background through its gate (a research searching…) is the job's too.
+    const work = async () => {
+      scope = currentJob();
+      const out = await HANDLERS[type](here, params, job);
+      if (scope?.holds.size) await answering(job, settled(scope), () => reported.get(job.id) ?? {text: 'terminando lo que dejó en marcha'});
+      return out;
+    };
+    result = (await runIsolated(job, here, got.keys, work, got.credential ?? null)) ?? null;
   } catch (e) {
     status = 'error';
     const err = e as Error & {status?: number};
@@ -365,6 +373,7 @@ export async function runJob(job: ClaimedJob) {
     if (!err.status || err.status >= 500) console.error(`[trabajo] ${job.type}:`, e);
   }
   if (project) using(project, -1);
+  reported.delete(job.id);
   await reportUsage(job, scope, tag);
   await cloud.motorApi.finish(job.id, status, result).catch((e) => console.warn(`[trabajo] no pude avisar cómo terminó ${job.type}:`, (e as Error).message));
 }
@@ -442,7 +451,7 @@ let refused = false;
 export function startJobs() {
   if (started) return;
   started = true;
-  if (isolating()) void prepareRunner();
+  if (isolating()) void prepareRunner().then((ok) => ok && CENTRAL && openGate());
   else if (CENTRAL) console.warn('[motor] sin aislamiento (REEL_STUDIO_ISOLATION=none): los agentes y renders de todos corren en este equipo');
   if (CENTRAL) startSchedule();
   if (CENTRAL) setInterval(() => void Promise.resolve().then(() => sweepIdle()).catch((e) => console.warn('[motor] no pude liberar proyectos:', (e as Error).message)), 60 * 60_000).unref();

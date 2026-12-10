@@ -267,9 +267,9 @@ On the central motor, what runs the agent's or a user's code goes in a container
 when it ends, is stopped or runs out of time (`server/isolation.ts` `spawnIsolated`): an agent's turn (Claude Code, in
 chats and automations), a carousel's `render.sh` and a video's `npm install`. Downloads, estimates and edits run in the
 motor as always. The container gets its project's folder (read-write) and the shared files (`tools/`, templates,
-`scripts/`, styles, formats, skills, `CLAUDE.md`, `config/`; read-only) at the same paths, its owner's keys and the
-job's Claude credential as its environment (never in a file nor in `docker run`'s arguments), limits of CPU, memory and
-time, internet but no local network, and a user that isn't root with no capabilities. Never the workspace's `.env`,
+`scripts/`, styles, formats, skills, `CLAUDE.md`, `config/`; read-only) at the same paths, its job's gate instead of
+any key (below), limits of CPU, memory and time, internet but no local network, and a user that isn't root with no
+capabilities. Never the workspace's `.env`,
 `.reel-studio/` or another user's folder. Claude's one-off answers with no tools (analyses, reviews) stay in the motor.
 ```
 studio/scripts/build-runner-image.sh            # reel-studio-runner:latest (≈2.4 GB): Node 22, Python with tools/' requirements,
@@ -289,12 +289,25 @@ cd studio && REEL_STUDIO_ISOLATION=docker REEL_STUDIO_MOTOR_TOKEN=<token> REEL_S
   colima on macOS, where `host.docker.internal` and the VM's gateway are private addresses too. On Linux the host's
   services that listen on a public address are closed too (its addresses go in the list); the motor itself listens on
   127.0.0.1 only.
-- In the container the agent can't reach the motor's local API (`tools/ideas.py`, `research.py`, `social.py` need it):
-  those tools don't work there yet.
+- **The job's gate** (`server/gate.ts`): no real key goes in a container (whatever is in it, its agent can read, also
+  from `/proc/<pid>/environ` of Claude's own process). Each job gets a random token, only in the motor's memory and good
+  while it runs, and an HTTP server of the motor that its container reaches as `reel-gate` (the one address and port its
+  firewall leaves open): `ANTHROPIC_BASE_URL` points Claude Code there, which puts on the job's credential (the
+  service's key, its owner's or the internal plan's subscription) and meters each answer's tokens, a stream too;
+  `tools/tts.py` and the image sources' tools go through it (`tools/keys.py` `api()`), which puts on the owner's key (for
+  the voice, else the service's) and counts the voice's characters; and `REEL_STUDIO_URL` is the gate, so
+  `tools/ideas.py`, `research.py`, `social.py`, `sources.py`, `memory.py` and the agent's `curl` reach the motor's API,
+  only what they use and only on the job's project, as the job's work (what it spends is the job's, and what it leaves
+  going the job waits for). A token that isn't a live job's gets a 401.
+- `REEL_STUDIO_SERVICE_ELEVENLABS_API_KEY` (or `serviceKeys` in `motor.json`): the service's voice, for owners with no
+  key of their own. `REEL_STUDIO_GATE_LISTEN`: where the gate listens (127.0.0.1 on macOS, which a container reaches as
+  docker's `host-gateway`; the jobs network's gateway on Linux); `REEL_STUDIO_GATE_PORT` (any free one by default).
+  `REEL_STUDIO_GATE_UPSTREAMS=anthropic=http://…,elevenlabs=…`: other servers behind it, for tests only.
 - Its Claude sessions (for `--resume`) and npm's cache stay in the project's `.reel-studio/.cache/`, out of the sync.
   When it ends, the links it left in its project pointing out of it are removed (the motor reads its files outside).
 - `REEL_STUDIO_DOCKER_TEST=1 REEL_STUDIO_DOCKER_TEST_DIR=~/… node --test server/isolation-docker.test.ts` checks it
-  with the real image (Claude Code runs, what it sees, the network, a carousel rendered); nothing is spent.
+  with the real image (Claude Code runs, what it sees, the network, the gate with a fake Claude API and a fake
+  ElevenLabs, a carousel rendered); nothing is spent.
 
 ## Rebuild a reel's media
 Renders (`out/`), WAVs in `public/` and downloaded photos (`assets/src/`) are not committed.

@@ -1,8 +1,11 @@
 """API keys and image settings for the tools. Keys come from the environment or from the .env at the repo
 root, where Reel Studio saves them (in Ajustes, next to what each one is for); never print them. On the central
-motor (REEL_STUDIO_CENTRAL) only from the environment: the job's owner's, which Reel Studio passed it."""
+motor (REEL_STUDIO_CENTRAL) only from the environment: the job's owner's, which Reel Studio passed it. In a job's
+container there are none: its gate (REEL_STUDIO_GATE, studio/server/gate.ts) puts them on the way out, so a tool
+calls the service through api() and sends no key of its own."""
 import json, os, re, sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 # Where each key is entered in Reel Studio.
@@ -16,7 +19,22 @@ WHERE = {
 }
 
 
+GATE = os.environ.get("REEL_STUDIO_GATE", "").rstrip("/")
+
+
+def api(service, url):
+    """url, or through the job's gate when there is one (it adds the key and meters what it costs)."""
+    if not GATE:
+        return url
+    u = urlsplit(url)
+    return f"{GATE}/{service}{u.path}" + (f"?{u.query}" if u.query else "")
+
+
 def key(name):
+    if GATE:  # the gate has it (its owner's, or the service's) or says it doesn't
+        if name not in os.environ.get("REEL_STUDIO_GATE_KEYS", "").split(","):
+            sys.exit(f"Falta {name}: ponla en tus claves de Reel Studio ({WHERE.get(name, 'Ajustes')}).")
+        return "puerta"
     v = os.environ.get(name)
     if not v and not os.environ.get("REEL_STUDIO_CENTRAL"):
         try:

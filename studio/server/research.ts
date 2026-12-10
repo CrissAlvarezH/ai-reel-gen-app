@@ -22,6 +22,7 @@ import path from 'node:path';
 import {PROJECT_DIR, ROOT, inProject, rel} from './workspace.ts';
 import {readJson, writeJson as writeJsonFile} from './platform.ts';
 import {getKey} from './settings.ts';
+import {hold} from './isolation.ts';
 import {httpError} from './reels.ts';
 import {agentCli} from './agent.ts';
 import {authorName, getProfile} from './config.ts';
@@ -113,6 +114,7 @@ function start(base: string, stage: ResearchJob['stage'], fn: (w: Work) => Promi
       works.delete(base);
       changed();
     });
+  hold(w.done); // asked by a job's agent (its gate): the job lasts as long as this
 }
 // What a research is doing now, for the web (a job of this computer follows it): null when it isn't working. done:
 // when it ends, with the error it saved, if any.
