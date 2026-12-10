@@ -29,7 +29,7 @@ import * as rules from '../shared/docs/inspiration.ts';
 import {BEAT_TAGS, MAX_ACCOUNT_REELS, MAX_ANALYSIS_SECONDS, SOCIAL_SOURCES} from '../shared/types.ts';
 import * as index from './inspiration-index.ts';
 import * as db from './db.ts';
-import {jobEnv} from './isolation.ts';
+import {jobEnv, keyOf, meter} from './isolation.ts';
 import type {InspirationAccount, InspirationJob, InspirationList, InspirationProfile, InspirationReel, InspirationRef, InspirationStatus, ReelAnalysis, ReelTranscript, ServerEvent} from '../shared/types.ts';
 
 const ACTOR = 'apify~instagram-reel-scraper';
@@ -403,6 +403,7 @@ export async function runActor<T>(actor: string, input: unknown, maxUsd: number)
     run = ((await api(`/actor-runs/${run.id}?waitForFinish=60`)) as {data: typeof run}).data;
   }
   const items = ((await api(`/datasets/${run.defaultDatasetId}/items?clean=true&format=json`)) ?? []) as T[];
+  meter({kind: 'scrape_items', amount: items.length, provider: 'apify', credential: keyOf('APIFY_TOKEN')?.credential});
   const problem = run.status === 'SUCCEEDED' ? null : `la descarga en Apify terminó en ${run.status}${run.statusMessage ? ` (${run.statusMessage})` : ''}`;
   if (!items.length && problem) throw new Error(problem);
   return {items, problem};

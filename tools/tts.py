@@ -1,8 +1,9 @@
 """ElevenLabs TTS with the voice set in Reel Studio (Ajustes → Voz). Usage: tts.py <text_file> <out.mp3>
 Reads the project's config/voice.json (projects/<id>/, tools/keys.py project_dir) and, run from a video's
 folder, its own voice.json over it.
-Writes <out>.alignment.json next to the mp3. Reads ELEVENLABS_API_KEY from env or the root .env (tools/keys.py)."""
-import base64, json, sys
+Writes <out>.alignment.json next to the mp3. Reads ELEVENLABS_API_KEY from env or the root .env (tools/keys.py).
+On the central motor its characters go to REEL_STUDIO_USAGE, the job's usage file, for the account to charge."""
+import base64, json, os, sys
 from pathlib import Path
 from urllib.request import Request, urlopen
 from keys import key, project_dir
@@ -39,6 +40,10 @@ req = Request(URL, data=json.dumps({"text": text, "model_id": voice.get("model",
               headers={"xi-api-key": key("ELEVENLABS_API_KEY"), "Content-Type": "application/json"})
 with urlopen(req, timeout=180) as r:
     res = json.load(r)
+usage = os.environ.get("REEL_STUDIO_USAGE")
+if usage:
+    with open(usage, "a") as f:
+        f.write(json.dumps({"kind": "tts_chars", "amount": len(text), "provider": "elevenlabs"}) + "\n")
 out.write_bytes(base64.b64decode(res["audio_base64"]))
 out.with_suffix(".alignment.json").write_text(json.dumps(res["alignment"]))
 print("ok", out, f"({voice.get('voiceName') or voice['voiceId']})")

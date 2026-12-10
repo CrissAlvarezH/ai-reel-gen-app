@@ -7,7 +7,10 @@
 // The central motor (CENTRAL, the cloud's docs/motor-central.md §3) takes every user's jobs: a project that isn't on its
 // disk comes from the account first (in its owner's folder), each job gets its owner's keys for itself alone
 // (isolation.ts runIsolated, the door the container will come in by), and a project with no job in KEEP_DAYS leaves
-// the disk (sweepIdle): the account has all of it.
+// the disk (sweepIdle): the account has all of it. It runs several at once, up to its slots of each class (SLOTS, §4),
+// telling the account which are free when it claims; each job runs on the Claude credential its owner's plan allows
+// (§5), and when it ends the motor reports what it used (§6).
+import {randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as account from './account.ts';
@@ -26,9 +29,9 @@ import * as scriptCheck from './script-check.ts';
 import * as hookCheck from './hook-check.ts';
 import {listSlugs} from './reels.ts';
 import * as syncQueue from './sync-queue.ts';
-import {runIsolated} from './isolation.ts';
-import {CENTRAL, KEEP_DAYS, PROJECT, ROOT, evictProject, listProjects, openProject, ownerOf, projectDir, withProject} from './workspace.ts';
-import {cleanJob, type ClaimedJob, type JobType} from '../shared/docs/jobs.ts';
+import {currentJob, meter, runIsolated, setUsageFile, type JobScope, type UsageEvent} from './isolation.ts';
+import {CENTRAL, KEEP_DAYS, PROJECT, ROOT, SLOTS, evictProject, listProjects, openProject, ownerOf, projectDir, withProject} from './workspace.ts';
+import {JOB_CLASSES, cleanJob, jobClass, type ClaimedJob, type JobClass, type JobType} from '../shared/docs/jobs.ts';
 
 type Handler = (project: string, params: Record<string, unknown>, job: ClaimedJob) => unknown;
 
@@ -224,7 +227,17 @@ const HANDLERS: Record<JobType, Handler> = {
     if (project !== PROJECT) throw Object.assign(new Error('no se está analizando nada'), {status: 409});
     return (account.stopAnalysis(), {ok: true});
   },
-  'automation.run': (project, p) => ({run: automations.runIn(project, p.automation as string)}),
+  // On the central motor the job lasts as long as the run: it holds its agent slot, and what its agents use is the job's.
+  'automation.run': async (project, p, job) => {
+    const run = automations.runIn(project, p.automation as string);
+    if (!CENTRAL) return {run};
+    const done = (async () => {
+      while (automations.runGoing(run)) await new Promise((r) => setTimeout(r, timing.progress));
+      return null;
+    })();
+    await follow(job, {report: () => ({text: 'ejecutando la automatización', data: {run}}), done}, () => automations.runGoing(run) && automations.stop(run));
+    return {run};
+  },
   'automation.stop': (_project, p) => (automations.stop(p.run as string), {ok: true}),
   // What a download would cost: read in that project (its scraper, the reels it has) before their first await.
   'account.estimate': (project, p) => withProject(project, () => account.estimate(p.limit)),
@@ -268,10 +281,65 @@ function using(project: string, delta: number) {
   if (CENTRAL) fs.writeFileSync(usedFile(project), JSON.stringify({at: Date.now()}) + '\n');
 }
 
+// Where a tool of the job writes what it used (tools/tts.py, its characters: REEL_STUDIO_USAGE). In the project's own
+// folder that never syncs, which a container of the job will have too.
+const usagePath = (s: Pick<JobScope, 'job' | 'project'>) => path.join(projectDir(s.project), '.reel-studio', `usage-${s.job.id}.jsonl`);
+setUsageFile(usagePath);
+
+const MAX_TOOL_AMOUNT = 10_000_000;
+// What the job used, for the account: the totals the motor metered, and what its tools wrote. A key per line that's the
+// same if the report is sent again, but not for the same job run again (tag), so each run is charged once.
+export function usageOf(s: JobScope, tag: string): (UsageEvent & {key: string})[] {
+  const file = usagePath(s);
+  let lines: string[] = [];
+  try {
+    lines = fs.readFileSync(file, 'utf8').split('\n').slice(0, 10_000);
+  } catch {
+    /* none */
+  }
+  for (const l of lines) {
+    try {
+      const e = JSON.parse(l) as {kind?: unknown; amount?: unknown; provider?: unknown};
+      // Only the voice's characters come this way; the job's tokens, renders and scraping the motor measures itself.
+      if (e.kind !== 'tts_chars' || typeof e.amount !== 'number' || !(e.amount >= 0 && e.amount <= MAX_TOOL_AMOUNT)) continue;
+      meter({kind: 'tts_chars', amount: Math.round(e.amount), provider: 'elevenlabs', ...(s.keys.ELEVENLABS_API_KEY ? {credential: 'own_key'} : {})}, s);
+    } catch {
+      /* not a line of it */
+    }
+  }
+  fs.rmSync(file, {force: true});
+  const name = (v: string | undefined) => (v || '-').replace(/[^\w.:-]/g, '_').slice(0, 40);
+  return [...s.usage.values()]
+    .filter((e) => (e.amount ?? 0) + (e.input ?? 0) + (e.output ?? 0) + (e.cacheRead ?? 0) + (e.cacheWrite ?? 0) > 0)
+    .map((e) => ({...e, key: `${e.kind}.${name(e.model ?? e.provider)}.${e.credential ?? '-'}.${tag}`.slice(0, 80)}));
+}
+
+async function reportUsage(job: ClaimedJob, s: JobScope | null, tag: string) {
+  if (!CENTRAL || !s) return;
+  const events = usageOf(s, tag);
+  for (let i = 0; i < events.length; i += 100) {
+    const batch = events.slice(i, i + 100);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await cloud.motorApi.usage(job.id, batch);
+        break;
+      } catch (e) {
+        if (attempt >= 3) {
+          console.warn(`[trabajo] no pude informar el consumo de ${job.type}:`, (e as Error).message);
+          break;
+        }
+        await sleep(2000 * attempt);
+      }
+    }
+  }
+}
+
 export async function runJob(job: ClaimedJob) {
   let status: 'done' | 'error' = 'done';
   let result: unknown = null;
   let project = '';
+  let scope: JobScope | null = null;
+  const tag = randomBytes(3).toString('hex');
   try {
     const {type, params, ask} = cleanJob(job.type, job.params);
     project = await projectOf(job);
@@ -279,9 +347,11 @@ export async function runJob(job: ClaimedJob) {
     // What the web just made (a research, an automation's change) has to be here first. If it can't come, the job
     // runs on what this computer has.
     if (job.rev && !(await syncQueue.catchUp(project, job.rev, ask ? timing.askCatchUp : timing.catchUp, () => !!NEEDS[type]?.(project, params)))) console.warn(`[trabajo] ${job.type}: el proyecto no se puso al día con la cuenta a tiempo`);
-    const keys = CENTRAL ? (await cloud.motorApi.keys(job.id)).keys : {};
+    // Its owner's keys and its Claude credential, for this job alone (never on disk).
+    const got = CENTRAL ? await cloud.motorApi.keys(job.id) : {keys: {}};
+    if (CENTRAL) fs.mkdirSync(path.dirname(usagePath({job, project})), {recursive: true});
     const here = project;
-    result = (await runIsolated(job, here, keys, () => HANDLERS[type](here, params, job))) ?? null;
+    result = (await runIsolated(job, here, got.keys, () => ((scope = currentJob()), HANDLERS[type](here, params, job)), got.credential ?? null)) ?? null;
   } catch (e) {
     status = 'error';
     const err = e as Error & {status?: number};
@@ -289,6 +359,7 @@ export async function runJob(job: ClaimedJob) {
     if (!err.status || err.status >= 500) console.error(`[trabajo] ${job.type}:`, e);
   }
   if (project) using(project, -1);
+  await reportUsage(job, scope, tag);
   await cloud.motorApi.finish(job.id, status, result).catch((e) => console.warn(`[trabajo] no pude avisar cómo terminó ${job.type}:`, (e as Error).message));
 }
 
@@ -312,7 +383,27 @@ export function sweepIdle(now = Date.now()) {
   return gone;
 }
 
+// The central motor's slots: how many jobs of each class it has running, and how many more it can take.
+const busy: Record<JobClass, number> = {render: 0, agent: 0, light: 0};
+let freed = () => {};
+export const slots = {
+  busy,
+  free: (): Record<JobClass, number> => Object.fromEntries(JOB_CLASSES.map((c) => [c, Math.max(0, SLOTS[c] - busy[c])])) as Record<JobClass, number>,
+  // Runs it in its class's slot until it ends.
+  run(job: ClaimedJob) {
+    const c = jobClass(job.type);
+    busy[c]++;
+    return runJob(job).finally(() => {
+      busy[c]--;
+      freed();
+    });
+  },
+  // Until one of them frees (or a while, so a revoked credential is still noticed).
+  wait: () => Promise.race([new Promise<void>((r) => (freed = r)), sleep(timing.idle)]),
+};
+
 // The loop, while the studio runs. Signed out or with no workspace it waits; an account server without jobs stops it.
+// The central motor claims only while it has a free slot, saying which; a user's computer takes each job as it comes.
 let started = false;
 let refused = false;
 export function startJobs() {
@@ -325,10 +416,15 @@ export function startJobs() {
         await sleep(timing.idle);
         continue;
       }
+      const free = CENTRAL ? slots.free() : undefined;
+      if (free && !Object.values(free).some((n) => n > 0)) {
+        await slots.wait();
+        continue;
+      }
       try {
-        const {job} = await cloud.motorApi.claim();
+        const {job} = await cloud.motorApi.claim(free);
         refused = false;
-        if (job) void runJob(job); // the next one can come while this one runs
+        if (job) void (CENTRAL ? slots.run(job) : runJob(job)); // the next one can come while this one runs
       } catch (e) {
         if ((e as {oldServer?: boolean}).oldServer) return;
         // The central motor's credential was revoked or is wrong: said once, and it keeps trying.

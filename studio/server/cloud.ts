@@ -17,7 +17,8 @@ import {CENTRAL, CONFIG, CONFIG_DIR, MOTOR_TOKEN, PROJECT_DIR, listProjects, pro
 import {readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
 import {KEYS, getKey, setKey} from './settings.ts';
-import {CENTRAL_DEVICE, type ClaimedJob, type JobStatus} from '../shared/docs/jobs.ts';
+import {CENTRAL_DEVICE, type ClaimedJob, type JobClass, type JobStatus} from '../shared/docs/jobs.ts';
+import type {JobCredential, UsageEvent} from './isolation.ts';
 import type {AutomationRun, CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, LibraryExtras, PublicationStatus, ReelPage, ReelSummary, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
 
 // REEL_STUDIO_CLOUD_URL wins over it, to develop against a local copy of the cloud.
@@ -661,11 +662,15 @@ export async function followAccountKeys() {
 
 // claim waits on the account for up to ~20 s when there's nothing to do.
 export const motorApi = {
-  claim: () => call<{job: ClaimedJob | null}>('/api/motor/jobs/claim', {body: {}, timeout: 45_000, routeIsNew: true}),
+  // slots: the central motor's free slots by class (the account hands it a job only of a class with one free).
+  claim: (slots?: Record<JobClass, number>) => call<{job: ClaimedJob | null}>('/api/motor/jobs/claim', {body: slots ? {slots} : {}, timeout: 45_000, routeIsNew: true}),
   progress: (id: string, progress: {text: string; pct?: number; data?: unknown}) => call<{cancel: boolean}>(`/api/motor/jobs/${id}/progress`, {body: {progress}, timeout: 20_000, routeIsNew: true}),
   finish: (id: string, status: Exclude<JobStatus, 'queued' | 'running'>, result: unknown) => call<{ok: true}>(`/api/motor/jobs/${id}/finish`, {body: {status, result}, timeout: 20_000, routeIsNew: true}),
   // The central motor: the keys of the job's owner, while it has that job running (isolation.ts keeps them to the job).
-  keys: (id: string) => call<{keys: Record<string, string>}>(`/api/motor/jobs/${id}/keys`, {timeout: 20_000, routeIsNew: true}),
+  // With them, the job's Claude credential as its owner's plan allows (an account from before it: none).
+  keys: (id: string) => call<{keys: Record<string, string>; credential?: JobCredential}>(`/api/motor/jobs/${id}/keys`, {timeout: 20_000, routeIsNew: true}),
+  // What a job used (the central motor's, when it ends): the account prices it and takes it from its owner's credits.
+  usage: (jobId: string, events: (UsageEvent & {key: string})[]) => call<{ok: true; recorded: number}>('/api/motor/usage', {body: {jobId, events}, timeout: 20_000, routeIsNew: true}),
 };
 
 // The project here that is that one of the account (linked to it, in this account).

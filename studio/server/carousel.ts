@@ -17,7 +17,7 @@ import type {CarouselDetail, CarouselSlide, CarouselSlideEntry, CarouselVersion,
 import {readJson, writeJson} from './platform.ts';
 import {VIDEOS} from './workspace.ts';
 import {createdOf} from './created.ts';
-import {jobEnv} from './isolation.ts';
+import {currentJob, jobEnv, meter} from './isolation.ts';
 import {SLIDE_ID, scriptOf, slidesOf} from '../shared/docs/audit.ts';
 import {pngSize, zip} from '../shared/docs/zip.ts';
 
@@ -285,11 +285,15 @@ export function render(slug: string, note: string, onDone: (r: {ok: boolean; ver
   renders.set(slug, job);
   failed.delete(dir);
   const p = spawn('bash', ['render.sh', note.slice(0, 200)], {cwd: dir, env: jobEnv()});
+  // Its seconds go to the job that asked for it (the central motor charges them).
+  const by = currentJob();
+  const started = Date.now();
   const add = (d: Buffer) => (job.log = (job.log + d).slice(-4000));
   p.stdout.on('data', add);
   p.stderr.on('data', add);
   const end = (ok: boolean) => {
     if (!renders.delete(slug)) return;
+    meter({kind: 'render_seconds', amount: Math.round((Date.now() - started) / 100) / 10}, by);
     const version = /out\/(v\d+)\s*$/.exec(job.log.trim())?.[1];
     if (ok && version) return onDone({ok, version});
     const error = job.log.trim().split('\n').slice(-6).join('\n') || 'falló el render';

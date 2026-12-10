@@ -4,7 +4,7 @@
 // characters, and what the service said when it was checked.
 import fs from 'node:fs';
 import {httpError} from './reels.ts';
-import {currentJob} from './isolation.ts';
+import {keyOf} from './isolation.ts';
 import {CENTRAL, ENV} from './workspace.ts';
 import type {KeyStatus, Settings} from '../shared/types.ts';
 import {KEYS, checkKey, keyValueProblem} from '../shared/docs/keys.ts';
@@ -20,9 +20,10 @@ function readEnv(): string {
   }
 }
 
-// The central motor has no keys of its own: only those of the job being worked on (isolation.ts), its owner's.
+// The central motor has no keys of its own: only those of the job being worked on (isolation.ts), its owner's, and for
+// the scraper the service's when they have none (used here, in this process).
 export function getKey(name: string): string | null {
-  if (CENTRAL) return currentJob()?.keys[name] || null;
+  if (CENTRAL) return keyOf(name)?.value ?? null;
   const m = readEnv().match(new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*["']?([^"'\\n]*)["']?\\s*$`, 'm'));
   return m?.[1].trim() || null;
 }
