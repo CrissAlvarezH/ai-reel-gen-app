@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as account from './account.ts';
 import * as automations from './automations.ts';
+import * as factAudit from './fact-audit.ts';
 import * as cloud from './cloud.ts';
 import * as insp from './inspiration.ts';
 import * as research from './research.ts';
@@ -113,7 +114,22 @@ const accountFollowing = (): Following => ({
   })(),
 });
 
+// Auditoría: the reports are in its synced document (each reviewer's state as it goes); the job lasts while this
+// project has one waiting or running, so the web can tell those that were cut.
+const auditing = (project: string): Following => ({
+  report: () => ({text: 'auditando', data: null}),
+  done: (async () => {
+    while (factAudit.runningIn(project)) await new Promise((r) => setTimeout(r, timing.progress));
+    return null;
+  })(),
+});
+
 const HANDLERS: Record<JobType, Handler> = {
+  'audit.run': (project, p, job) => {
+    withProject(project, () => factAudit.start(p.slugs));
+    return follow(job, auditing(project), () => withProject(project, () => factAudit.stopIn(project)));
+  },
+  'audit.stop': (project, p) => (withProject(project, () => factAudit.stop(p.report as string)), {ok: true}),
   'account.fetch': (project, p, job) => accountWork('descargando tus reels', {job: {limit: p.limit, started: Date.now()}}, () => account.refreshProject(project, p.limit))(job),
   'account.refresh': (project, p, job) => accountWork('actualizando sus métricas', {refreshing: [p.code]}, () => account.refreshProjectReel(project, p.code as string))(job),
   'account.analyse': async (project, p, job) => {

@@ -10,6 +10,7 @@ import {cleanFormat, mergeProfile, readProfile} from '../shared/docs/profile.ts'
 import * as sources from '../shared/docs/sources.ts';
 import * as automations from '../shared/docs/automations.ts';
 import * as own from '../shared/docs/account.ts';
+import * as audit from '../shared/docs/audit.ts';
 import {cleanJob} from '../shared/docs/jobs.ts';
 import {mergeImages, mergeVoice, readImages, readSocial, readVoice, socialDoc} from '../shared/docs/settings.ts';
 
@@ -160,4 +161,34 @@ test('Mi cuenta\'s jobs: a download\'s size, the reels to analyse', () => {
   assert.throws(() => cleanJob('account.analyse', {codes: ['../x']}), /reel no es válido/);
   assert.throws(() => cleanJob('account.analyse', {}), /elige los reels/);
   assert.throws(() => cleanJob('account.refresh', {}), /reel no es válido/);
+});
+
+test('Auditoría: the view, his settings, a report\'s state; a broken document stops a change', () => {
+  assert.throws(() => audit.readStore([]), /no se puede leer/);
+  assert.throws(() => audit.readStore(null), /no se puede leer/);
+  const s = audit.readStore(undefined);
+  assert.deepEqual(s.settings, audit.DEFAULTS);
+  const report = (id: string, slug: string, status: string, scriptHash: string, finished: number | null = null) => ({id, slug, title: slug, trigger: 'manual', script: 'x', scriptHash, prompt: '', created: 1, finished, status, state: 'open', reviewers: [], summary: '', findings: [], error: ''}) as never;
+  s.reports.push(report('r1', 'uno', 'done', 'h:a', 5), report('r2', 'dos', 'running', 'h:b'), report('r3', 'dos', 'queued', 'h:b'));
+  const hash = (t: string) => `h:${t}`;
+  const models = audit.modelOptions('claude', [{id: '', label: 'Predeterminado', efforts: []}, {id: 'sonnet', label: 'Sonnet', efforts: ['high', 'low']}]);
+  assert.equal(models[0].label, 'Predeterminado (Sonnet)');
+  const videos = [{slug: 'uno', title: 'Uno', script: 'b', placeholder: false, updated: 1}, {slug: 'dos', title: '', script: 'b', placeholder: false, updated: 2}, {slug: 'tres', title: 'Tres', script: 'z', placeholder: true, updated: 3}];
+  const v = audit.view(s, videos, (id) => id === 'r3', hash, 'Claude Code', models, new Set(['tres']));
+  assert.deepEqual(v.reports.map((r) => [r.id, r.status, r.stale]), [['r3', 'queued', false], ['r2', 'interrupted', false], ['r1', 'done', true]]);
+  assert.deepEqual(v.videos.map((x) => [x.slug, x.title, x.script, x.stale, x.busy, x.lastAudit]), [['tres', 'Tres', false, false, true, null], ['dos', 'dos', true, false, true, null], ['uno', 'Uno', true, true, false, 5]]);
+  assert.throws(() => audit.setSettings(s, {model: 'opus'}, 'Claude Code', models, () => ({})), /no tiene ese modelo/);
+  audit.setSettings(s, {model: 'sonnet', effort: 'low', prompt: '  solo cifras ', auto: true}, 'Claude Code', models, () => ({uno: 'h:b'}));
+  assert.deepEqual([s.settings.model, s.settings.effort, s.settings.prompt, s.settings.auto, s.seen.uno], ['sonnet', 'low', 'solo cifras', true, 'h:b']);
+  audit.setState(s, 'r1', 'resolved');
+  assert.equal(s.reports[0].state, 'resolved');
+  assert.throws(() => audit.setState(s, 'r1', 'otro'), /no existe/);
+  assert.throws(() => audit.remove(s, 'r3', true), /detenla/);
+  audit.remove(s, 'r1', false);
+  assert.equal(s.reports.length, 2);
+  assert.equal(audit.hashable('Lámina 2 (cifra-real, «Título»): El 40 % ahorra'), 'El 40 % ahorra');
+  assert.equal(audit.scriptOf(audit.slidesOf({slides: [{id: 'a', title: 'T', text: 'uno  dos'}, {id: 'a', text: 'repetida'}, {id: 'b', text: ' '}]})), 'Lámina 1 (a, «T»): uno dos');
+  assert.deepEqual(cleanJob('audit.run', {slugs: ['uno', 'uno']}).params, {slugs: ['uno']});
+  assert.throws(() => cleanJob('audit.run', {slugs: ['../x']}), /elige/);
+  assert.throws(() => cleanJob('audit.stop', {report: 'zz'}), /no es válido/);
 });
