@@ -128,11 +128,12 @@ export function runNow(id: string) {
   runIn(PROJECT, id);
   return view();
 }
-// "Ejecutar ahora" in a project, open or not (the web asks the motor through a job). Its run's id.
-export function runIn(project: string, id: string) {
+// "Ejecutar ahora" in a project, open or not (the web asks the motor through a job), or its time come on the central
+// motor (trigger cron: the account keeps its schedule, the cloud's services/automation-schedule.ts). Its run's id.
+export function runIn(project: string, id: string, trigger: AutomationRun['trigger'] = 'manual') {
   const a = found(read(fileOf(project)), id);
   if (isRunning(id)) throw httpError(409, 'ya está en marcha');
-  return start(project, a, 'manual');
+  return start(project, a, trigger);
 }
 // Whether that run is still going on here.
 export const runGoing = (run: string) => active.has(run);
@@ -430,7 +431,10 @@ function start(project: string, a: Automation, trigger: AutomationRun['trigger']
 
 /* ───── The clock ───── */
 
+// The projects this computer runs. The central motor doesn't keep this clock: the account keeps every user's schedule
+// and queues each run as a job at its time (index.ts).
 // shortcut: a time when the studio is closed or the Mac asleep is lost, not made up later; add a catch-up on start if that hurts.
+// The central motor does the same (a time while it's off is lost).
 let lastMinute = 0;
 function tick(now = new Date()) {
   const minute = Math.floor(now.getTime() / 60_000);
@@ -446,7 +450,7 @@ function tick(now = new Date()) {
       continue; // the others still run
     }
     for (const a of s.automations) {
-      if (!a.enabled || !cronMatches(a.cron, now) || isRunning(a.id)) continue;
+      if (!a.enabled || !cronMatches(a.cron, now, a.tz) || isRunning(a.id)) continue;
       // Restarted within the same minute: it already fired.
       if (s.runs.some((r) => r.automation === a.id && r.trigger === 'cron' && Math.floor(r.started / 60_000) === minute)) continue;
       try {
@@ -463,7 +467,8 @@ export function startScheduler(onChange: () => void) {
   setInterval(tick, 15_000);
 }
 
-// "IA" in the form's schedule: when he says it in words, as a cron in this computer's local time, with a line on what
+// "IA" in the form's schedule: when he says it in words, as a cron in this computer's local time (the zone the form
+// saves it in), with a line on what
 // it does (and what had to be approximated). The studio checks it with the parser that runs it.
 export async function cronFromText(input: unknown) {
   const raw = (input as {text?: unknown} | null)?.text;

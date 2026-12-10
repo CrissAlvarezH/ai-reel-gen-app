@@ -211,7 +211,7 @@ const HANDLERS: Record<JobType, Handler> = {
   // Read in that project (its audience) before the first await.
   'audience.suggest': (project, p, job) => answering(job, withProject(project, () => SUGGEST[p.kind as string](p)), 'sugiriendo'),
   'audit.run': (project, p, job) => {
-    withProject(project, () => factAudit.start(p.slugs));
+    withProject(project, () => (p.auto ? factAudit.startAuto(project, p.slugs as string[]) : factAudit.start(p.slugs)));
     return follow(job, auditing(project), () => withProject(project, () => factAudit.stopIn(project)));
   },
   'reel.remove': async (project, p) => {
@@ -233,7 +233,7 @@ const HANDLERS: Record<JobType, Handler> = {
   },
   // On the central motor the job lasts as long as the run: it holds its agent slot, and what its agents use is the job's.
   'automation.run': async (project, p, job) => {
-    const run = automations.runIn(project, p.automation as string);
+    const run = automations.runIn(project, p.automation as string, p.trigger === 'cron' ? 'cron' : 'manual');
     if (!CENTRAL) return {run};
     const done = (async () => {
       while (automations.runGoing(run)) await new Promise((r) => setTimeout(r, timing.progress));
@@ -408,6 +408,33 @@ export const slots = {
   wait: () => Promise.race([new Promise<void>((r) => (freed = r)), sleep(timing.idle)]),
 };
 
+// The central motor's minute: the account keeps every user's automation schedules and, when one's time comes, queues
+// its run as a job like "Ejecutar ahora" (the cloud's services/automation-schedule.ts). Asking each minute is what
+// makes a time pass: while this motor is off none does, and one missed is lost, as on his computer (automations.ts).
+// It also says which of its projects have scripts due for the automatic audit (fact-audit.ts autoDue).
+export async function scheduleTick() {
+  const audits = factAudit.autoDue().flatMap((x) => {
+    const id = cloud.cloudIdOf(projectDir(x.project));
+    return id ? [{projectId: id, due: x.due.slice(0, 200)}] : [];
+  });
+  return cloud.motorApi.schedule(audits);
+}
+function startSchedule() {
+  const next = () => setTimeout(tick, 60_000 - (Date.now() % 60_000) + 2000).unref(); // just after each minute starts
+  const tick = async () => {
+    try {
+      if (ROOT && cloud.signedIn()) {
+        const {queued} = await scheduleTick();
+        if (queued) console.log(`[motor] programadas: ${queued} en cola`);
+      }
+    } catch (e) {
+      if ((e as {status?: number}).status !== 401) console.warn('[motor] no pude revisar las programaciones:', (e as Error).message);
+    }
+    next();
+  };
+  next();
+}
+
 // The loop, while the studio runs. Signed out or with no workspace it waits; an account server without jobs stops it.
 // The central motor claims only while it has a free slot, saying which; a user's computer takes each job as it comes.
 let started = false;
@@ -417,6 +444,7 @@ export function startJobs() {
   started = true;
   if (isolating()) void prepareRunner();
   else if (CENTRAL) console.warn('[motor] sin aislamiento (REEL_STUDIO_ISOLATION=none): los agentes y renders de todos corren en este equipo');
+  if (CENTRAL) startSchedule();
   if (CENTRAL) setInterval(() => void Promise.resolve().then(() => sweepIdle()).catch((e) => console.warn('[motor] no pude liberar proyectos:', (e as Error).message)), 60 * 60_000).unref();
   void (async () => {
     for (;;) {

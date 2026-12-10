@@ -151,7 +151,9 @@ type Spec = {
 };
 
 export const JOBS = {
-  'automation.run': {class: 'agent', params: (p) => ({automation: id(p.automation, 'la automatización')})},
+  // trigger cron: the account queued it at its time (the central motor's schedules, the cloud's
+  // services/automation-schedule.ts); otherwise someone pressed "Ejecutar ahora".
+  'automation.run': {class: 'agent', params: (p) => ({automation: id(p.automation, 'la automatización'), ...(p.trigger === 'cron' ? {trigger: 'cron'} : {})})},
   'automation.stop': {params: (p) => ({run: id(p.run, 'la ejecución')})},
   'account.estimate': {ask: true, params: (p) => ({limit: limit(p.limit)})},
   'account.refreshCost': {ask: true, params: () => ({})},
@@ -208,12 +210,13 @@ export const JOBS = {
       return out;
     },
   },
-  // Auditoría: the chosen videos, each a new report (his agent's subscription), and stopping one.
+  // Auditoría: the chosen videos, each a new report (his agent's subscription), and stopping one. auto: the automatic
+  // audit of the scripts that changed, which the account queues for the central motor (as his computer's scanner does).
   'audit.run': {
     class: 'agent',
     params: (p) => {
       if (!Array.isArray(p.slugs) || !p.slugs.length || p.slugs.length > 200 || !p.slugs.every((x) => typeof x === 'string' && SLUG.test(x))) throw bad('elige al menos un video');
-      return {slugs: [...new Set(p.slugs as string[])]};
+      return {slugs: [...new Set(p.slugs as string[])], ...(p.auto === true ? {auto: true} : {})};
     },
   },
   'audit.stop': {

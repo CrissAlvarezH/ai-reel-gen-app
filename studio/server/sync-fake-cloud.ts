@@ -98,6 +98,7 @@ export function fakeCloud() {
       if (url.pathname === '/api/motor/jobs/claim') return send(200, {job: ctl.jobs.shift() ?? null});
       const keysOf = /^\/api\/motor\/jobs\/([^/]+)\/keys$/.exec(url.pathname);
       if (keysOf) return ctl.keys[keysOf[1]] ? send(200, {keys: ctl.keys[keysOf[1]], ...(ctl.credentials[keysOf[1]] ? {credential: ctl.credentials[keysOf[1]]} : {})}) : send(404, {error: 'Trabajo no encontrado'});
+      if (url.pathname === '/api/motor/schedule') return send(200, {queued: 0});
       if (url.pathname === '/api/motor/usage') return send(200, {ok: true, recorded: (body?.events as unknown[] | undefined)?.length ?? 0});
       if (/^\/api\/motor\/jobs\/[^/]+\/(finish|progress)$/.test(url.pathname)) return send(200, url.pathname.endsWith('progress') ? {cancel: false} : {ok: true});
       if (url.pathname === '/api/motor/automation-runs' || url.pathname === '/api/motor/library') return send(200, {ok: true});
