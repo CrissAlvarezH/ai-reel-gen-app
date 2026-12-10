@@ -776,7 +776,9 @@ export type CloudReelInsights = {code: string | null; mediaId: string; permalink
 /* ───── Projects: one per channel, in projects/<id>/ (server/workspace.ts) ───── */
 
 // avatar: when its picture (projects/<id>/avatar.*) last changed, for the image's URL; null: none (its initial shows).
-export type Project = {id: string; name: string; created: number; videos: number; current: boolean; avatar: number | null; cloud: {id: string; active: boolean} | null};
+// shared: on the account's web, someone else's project that was shared with this user to see (owner: their name or
+// email); never set by the app's own server.
+export type Project = {id: string; name: string; created: number; videos: number; current: boolean; avatar: number | null; cloud: {id: string; active: boolean} | null; shared?: {owner: string}};
 // What deleting a project would take with it. account: its Instagram handle; reels: those downloaded in Mi cuenta.
 export type ProjectContents = {videos: number; ideas: number; verticals: number; account: string | null; reels: number; inspiration: number; conversations: number};
 
