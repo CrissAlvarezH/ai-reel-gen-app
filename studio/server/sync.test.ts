@@ -113,6 +113,8 @@ test('the allow-list: what goes and what never goes', () => {
     assert.equal(classify(no, 'project'), null, no);
   assert.deepEqual(classify('research/4e62c462/research.json', 'project'), {group: 'research', storage: 'doc'});
   assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/sheet_02.jpg', 'project'), {group: 'research', storage: 'blob'});
+  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/reel.json', 'project'), {group: 'research', storage: 'doc'});
+  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/analysis.json', 'project'), {group: 'research', storage: 'doc'});
   assert.deepEqual(classify('automation-memory/dd19f3d6.json', 'project'), {group: 'automations', storage: 'doc'});
   assert.equal(classify('config/research.json', 'project')?.group, 'settings');
   for (const no of ['research/4e62c462/videos/tiktok-abc123/video.mp4', 'research/4e62c462/videos/tiktok-abc123/audio.wav', 'research/nota.json', 'automation-memory/notas.json'])
@@ -883,6 +885,21 @@ test('the motor runs what the web asks, checked again here, and tells the accoun
     assert.equal(f.status, 'error', job.id);
     assert.match((f.result as {error: string}).error, why);
   }
+});
+
+test('a job about something just made on the web brings it first, then runs', async () => {
+  const jobs = await import('./motor-jobs.ts');
+  queue.runNow(idA, {scope: 'full'});
+  await until(() => history(A)[0]?.state === 'done');
+  // The web adds an automation: the account has it, this computer not yet.
+  const auto = {id: 'cccc3333', name: 'Hecha en la web', cron: '0 9 * * *', enabled: true, created: 1, steps: [{type: 'account', limit: 3}]};
+  const content = JSON.stringify({automations: [auto]});
+  cp.rev++;
+  cp.entries.set('automations.json', {path: 'automations.json', rev: cp.rev, sha256: sha(content), size: content.length, mtime: Date.now(), deleted: false, storage: 'doc', content});
+  await jobs.runJob({id: 'j9', projectId: cp.id, type: 'automation.run', params: {automation: 'cccc3333'}, rev: cp.rev});
+  const f = fake.log.filter((l) => l.url === '/api/motor/jobs/j9/finish').map((l) => l.body as {status: string; result: unknown})[0];
+  assert.equal(f.status, 'done', JSON.stringify(f.result));
+  assert.match(fs.readFileSync(path.join(A, 'automations.json'), 'utf8'), /Hecha en la web/);
 });
 
 test('changes in a video an agent is working on stay as pending, not as synced', async () => {

@@ -15,8 +15,10 @@ export type Classified = {group: SyncGroupId; storage: Storage};
 
 const SETTINGS_DOCS = new Set(['profile', 'voice', 'audience', 'images', 'social', 'account', 'chat', 'checks', 'research'].map((n) => `config/${n}.json`));
 const REEL_FILE = /^(account\.json|avatar\.jpg|reel\.json|meta\.json|transcript\.json|analysis\.json|insights\.json|thumb\.jpg|hook\.jpg|sheet_\d+\.jpg)$/;
-const RESEARCH_DOC = /^research\/[0-9a-f]{8}\/research\.json$/;
-const RESEARCH_REEL = /^research\/[0-9a-f]{8}\/videos\/[^/]+\/(reel\.json|meta\.json|transcript\.json|analysis\.json|thumb\.jpg|hook\.jpg|sheet_\d+\.jpg)$/;
+// Investigación: research.json and each video's reel.json and analysis.json are documents (the page reads them all at
+// once); the rest of what's worth keeping of a video, files.
+const RESEARCH_DOC = /^research\/[0-9a-f]{8}\/(research\.json|videos\/[^/]+\/(reel|analysis)\.json)$/;
+const RESEARCH_REEL = /^research\/[0-9a-f]{8}\/videos\/[^/]+\/(meta\.json|transcript\.json|thumb\.jpg|hook\.jpg|sheet_\d+\.jpg)$/;
 const VIDEO = /^videos\/([a-z0-9][a-z0-9-]{0,60})\/(.+)$/;
 const JUNK_FILE = /(\.pyc|\.tmp)$/i;
 

@@ -2,7 +2,8 @@
 // the parameters each one takes. The account checks a job before queueing it and the motor checks it again before
 // running it (server/motor-jobs.ts), with these same rules (the cloud copies shared/docs/ as it is). There is no job
 // that runs a command or a free prompt: an automation's prompts are his, synced as a document.
-import {MAX_ACCOUNT_REELS} from '../types.ts';
+import {MAX_ACCOUNT_REELS, RESEARCH_MAX_ANALYSE} from '../types.ts';
+import {ID as RESEARCH_ID, KEY as RESEARCH_KEY} from './research.ts';
 import {bad} from './errors.ts';
 
 const ID = /^[0-9a-f]{8}$/; // an automation's or a run's id (newId)
@@ -16,6 +17,23 @@ const limit = (v: unknown) => {
   if (!Number.isInteger(n) || n < 1 || n > MAX_ACCOUNT_REELS) throw bad(`de 1 a ${MAX_ACCOUNT_REELS} reels`);
   return n;
 };
+
+const research = (v: unknown) => {
+  if (typeof v !== 'string' || !RESEARCH_ID.test(v)) throw bad('la investigación no es válida');
+  return v;
+};
+const onResearch = (p: Record<string, unknown>) => ({research: research(p.research)});
+// "Analizar": the best n not analysed yet, or those videos.
+function analyse(p: Record<string, unknown>) {
+  if (Array.isArray(p.keys)) {
+    const keys = [...new Set(p.keys)];
+    if (!keys.length || keys.length > RESEARCH_MAX_ANALYSE || !keys.every((k) => typeof k === 'string' && RESEARCH_KEY.test(k))) throw bad(`de 1 a ${RESEARCH_MAX_ANALYSE} videos de la investigación`);
+    return {research: research(p.research), keys};
+  }
+  const top = Number(p.top ?? 5);
+  if (!Number.isInteger(top) || top < 1 || top > RESEARCH_MAX_ANALYSE) throw bad(`de 1 a ${RESEARCH_MAX_ANALYSE} videos`);
+  return {research: research(p.research), top};
+}
 
 type Spec = {
   params: (raw: Record<string, unknown>) => Record<string, unknown>;
@@ -37,6 +55,14 @@ export const JOBS = {
       return {input, limit: limit(p.limit ?? 30), ...(kind ? {kind} : {})};
     },
   },
+  // Investigación: what costs (searching) is asked for only after the page showed what it would cost (the estimate).
+  // The rest runs in the background on his computer, which reports how it goes until it ends.
+  'research.estimate': {ask: true, params: onResearch},
+  'research.propose': {params: onResearch},
+  'research.search': {params: onResearch},
+  'research.analyse': {params: analyse},
+  'research.report': {params: onResearch},
+  'research.stop': {params: onResearch},
 } satisfies Record<string, Spec>;
 
 export type JobType = keyof typeof JOBS;
@@ -50,5 +76,6 @@ export function cleanJob(type: unknown, params: unknown): {type: JobType; params
 }
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'canceled';
-// What the motor gets when it claims one. projectId: the account's id of the project it runs in.
-export type ClaimedJob = {id: string; projectId: string; type: JobType; params: Record<string, unknown>};
+// What the motor gets when it claims one. projectId: the account's id of the project it runs in; rev: that project's
+// revision then, which the motor brings first if it's behind (the job may be about something just made on the web).
+export type ClaimedJob = {id: string; projectId: string; type: JobType; params: Record<string, unknown>; rev?: number};

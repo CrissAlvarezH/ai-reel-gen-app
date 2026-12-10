@@ -648,7 +648,7 @@ export async function followAccountKeys() {
 // claim waits on the account for up to ~20 s when there's nothing to do.
 export const motorApi = {
   claim: () => call<{job: ClaimedJob | null}>('/api/motor/jobs/claim', {body: {}, timeout: 45_000, routeIsNew: true}),
-  progress: (id: string, progress: {text: string; pct?: number}) => call<{cancel: boolean}>(`/api/motor/jobs/${id}/progress`, {body: {progress}, timeout: 20_000, routeIsNew: true}),
+  progress: (id: string, progress: {text: string; pct?: number; data?: unknown}) => call<{cancel: boolean}>(`/api/motor/jobs/${id}/progress`, {body: {progress}, timeout: 20_000, routeIsNew: true}),
   finish: (id: string, status: Exclude<JobStatus, 'queued' | 'running'>, result: unknown) => call<{ok: true}>(`/api/motor/jobs/${id}/finish`, {body: {status, result}, timeout: 20_000, routeIsNew: true}),
 };
 
