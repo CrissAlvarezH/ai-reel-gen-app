@@ -678,6 +678,58 @@ test('what a sync lands does not enqueue another sync', async () => {
   assert.equal(jobs(B).length + history(B).length, 0);
 });
 
+/* ───── The motor's pull ───── */
+
+test('the motor brings down what another computer changed, with nobody pressing anything', async () => {
+  write(A, 'ideas.json', '{"i":1}', 1_700_000_000_000);
+  await sync(A);
+  await sync(B);
+  firstFull(B);
+  write(A, 'ideas.json', '{"i":2}', 1_700_000_100_000);
+  await sync(A);
+  await queue.pullOnce();
+  await until(() => history(B)[0]?.scope === 'full' && history(B)[0]?.state === 'done');
+  assert.equal(read(B, 'ideas.json'), '{"i":2}');
+  assert.equal(jobs(A).length + history(A).length, 0, 'A never had its first full: the pull leaves it alone');
+  await queue.pullOnce();
+  assert.equal(jobs(B).length, 0, 'nothing new the second time: no job');
+  assert.equal(history(B).length, 1);
+});
+
+test('the pull ignores what is already here, switched off, outside the list, or in a video an agent is working on', () => {
+  const entries = [
+    {path: 'ideas.json', rev: 5},
+    {path: 'config/profile.json', rev: 7},
+    {path: 'videos/v/a.txt', rev: 8},
+    {path: 'videos/w/a.txt', rev: 9},
+    {path: '../fuera', rev: 10},
+    {path: 'videos/w/out/v1.mp4', rev: 11},
+  ];
+  const news = queue.remoteNews(entries, {'ideas.json': {rev: 5}}, new Set<SyncGroupId>(['ideas', 'videos']), (slug) => slug === 'v');
+  assert.deepEqual(news.map((e) => e.path), ['videos/w/a.txt']);
+});
+
+test('the pull does not queue a second job while one waits', async () => {
+  write(A, 'ideas.json', '{"i":1}', 1_700_000_000_000);
+  await sync(A);
+  await sync(B);
+  firstFull(B);
+  write(A, 'ideas.json', '{"i":2}', 1_700_000_100_000);
+  await sync(A);
+  // A job already waiting for its retry: that one will read the news when it runs.
+  const waiting = {id: 'w1', scope: 'group:ideas', state: 'pending', trigger: 'auto', created: 1, started: null, ended: null, attempts: 1, nextAt: Date.now() + 60_000, waiting: 'Se reintenta', error: null, confirmDeletes: false, deletes: 0, done: 0, total: 0, stats: null, warnings: []};
+  fs.writeFileSync(path.join(B, '.reel-studio/sync-queue.json'), JSON.stringify({jobs: [waiting], history: []}));
+  await queue.pullOnce();
+  assert.deepEqual(jobs(B).map((j) => j.scope), ['group:ideas']);
+});
+
+test('the heartbeat says which version runs and whether it is the motor', async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8'));
+  cloud.startHeartbeat(true);
+  await until(() => fake.log.some((l) => l.url === '/api/studio/heartbeat'));
+  assert.deepEqual(fake.log.find((l) => l.url === '/api/studio/heartbeat')!.body, {version: pkg.version, headless: true});
+});
+
 /* ───── Conflicts, primary, bringing a project over ───── */
 
 test('Restaurar writes the other version as a new local change that goes up', async () => {
