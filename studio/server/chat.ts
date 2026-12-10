@@ -240,12 +240,15 @@ export function newChat(key: string) {
 }
 
 // The conversation the web named (a turn of it the motor runs, shared/docs/chats.ts): made with that id if it isn't
-// here yet, as a tab that doesn't take the open one. How many items it had: the turn's are the ones after them.
+// here yet, as a tab that doesn't take the open one (a file made just now has only an empty one: that one goes). How
+// many items it had: the turn's are the ones after them.
 export function ensureChat(key: string, chat: string) {
   const s = load(key);
   const c = s.chats.find((x) => x.id === chat);
   if (c) return c.items.length;
+  if (s.chats.length === 1 && !s.chats[0].items.length && !s.chats[0].sessionId) s.chats = [];
   s.chats.push(blank(chat));
+  if (!s.chats.some((x) => x.id === s.active)) s.active = chat;
   save(key, s);
   emitList(key);
   return 0;

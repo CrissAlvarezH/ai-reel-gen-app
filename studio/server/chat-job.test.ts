@@ -71,6 +71,7 @@ test("a web message runs a whole turn in that video's conversation and reports i
 
   // In the conversation's file, as the app writes it (it syncs to the app and the web).
   const file = JSON.parse(fs.readFileSync(path.join(root, 'projects/p/chats/un-video.json'), 'utf8'));
+  assert.deepEqual(file.chats.map((x: {id: string}) => x.id), ['webchat1'], 'no empty tab beside it');
   const c = file.chats.find((x: {id: string}) => x.id === 'webchat1');
   assert.equal(c.items[0].id, 'j41');
   assert.ok(c.items.length >= 2);
