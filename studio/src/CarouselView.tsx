@@ -5,7 +5,8 @@
 // message, like a video's frame comments. Below: progress, the fact audit by slide, the style, and the caption, credits
 // and comment automation.
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {ChevronLeft, ChevronRight, Copy, Download, Eye, FolderOpen, GalleryHorizontalEnd, ImageOff, Loader2, MessageSquarePlus, MoveLeft, MoveRight, Palette, Plus, RefreshCw, Trash2, X} from 'lucide-react';
+import {AlertTriangle, ChevronLeft, ChevronRight, Copy, Download, Eye, FolderOpen, GalleryHorizontalEnd, ImageOff, Loader2, MessageSquarePlus, MoveLeft, MoveRight, Palette, Plus, RefreshCw, Trash2, X} from 'lucide-react';
+import {Alert, AlertDescription, AlertTitle} from '@/components/ui/alert';
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
 import {Card, CardContent} from '@/components/ui/card';
@@ -197,6 +198,15 @@ function Slides({carousel: c, comments, onComment, onChanged}: {carousel: Carous
           </p>
         )}
         {actionErr && <p role="alert" className="text-sm text-destructive">{actionErr}</p>}
+        {c.renderError && !c.rendering && (
+          <Alert variant="destructive">
+            <AlertTriangle />
+            <AlertTitle>Falló el último render</AlertTitle>
+            <AlertDescription>
+              <pre className="max-h-40 overflow-auto font-mono text-xs whitespace-pre-wrap">{c.renderError}</pre>
+            </AlertDescription>
+          </Alert>
+        )}
 
         {shown.length === 0 ? (
           <div className="grid place-items-center gap-2 rounded-lg border border-dashed px-6 py-16 text-center">
