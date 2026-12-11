@@ -31,7 +31,11 @@ export function configure(deps: {send?: typeof send; videoBusy?: typeof videoBus
 /* ───── The queue on disk ───── */
 
 const queueFile = (dir: string) => path.join(dir, '.reel-studio', 'sync-queue.json');
-const readQueue = (dir: string): SyncQueue => ({jobs: [], history: [], ...readJson<Partial<SyncQueue>>(queueFile(dir))});
+// A job whose scope this app doesn't know (the conversations' own, from the version that synced them) is dropped.
+const readQueue = (dir: string): SyncQueue => {
+  const q: SyncQueue = {jobs: [], history: [], ...readJson<Partial<SyncQueue>>(queueFile(dir))};
+  return {...q, jobs: q.jobs.filter((j) => parseScope(j.scope))};
+};
 // A project deleted while its job was going on stays deleted.
 const writeQueue = (dir: string, q: SyncQueue) => {
   if (fs.existsSync(dir)) writeJson(queueFile(dir), q, 0);
@@ -305,7 +309,8 @@ async function refreshRemote(dir: string, cloudId: string, claim: boolean) {
 // The pages that show what just landed. No {type: 'workspace'}: that one reloads the whole page.
 function announce(project: string, paths: string[]) {
   send({type: 'synced', project, paths});
-  if (paths.includes('automations.json')) send({type: 'automations'});
+  if (paths.some((p) => p === 'automations.json' || p.startsWith('automation-memory/'))) send({type: 'automations'});
+  if (paths.some((p) => p.startsWith('research/'))) send({type: 'research'});
   if (paths.includes('fact-audit.json')) send({type: 'audit'});
   if (paths.some((p) => p.startsWith('avatar.'))) send({type: 'projects'});
 }

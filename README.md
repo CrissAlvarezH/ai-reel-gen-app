@@ -3,6 +3,9 @@
 Short narrated explainer reels (9:16, Spanish), animated in code with [Remotion](https://remotion.dev) in a halftone
 paper-collage style, narrated with ElevenLabs, made with Claude Code.
 
+Reel Studio on the web and the Engine that served it are now Social Sannin, a separate product in its own repos
+(`social-sannin-web`, `social-sannin-engine`); this repo is only the desktop app again.
+
 ## Contents
 
 - [Features](#features)
@@ -190,7 +193,7 @@ working or has replied) and follows you: inside a video it is that video's conve
 run in the repo root, so they follow CLAUDE.md, the reel-studio skill and the video's style. Every message carries where you are in the
 UI (page, version in the player, second and act, open tab, unsaved script), so "esto" or "aquí" needs no explaining. Pause the video and press **Comentar aquí** to attach
 a note to that instant: Claude gets the time, act, spoken words and a grab of the frame. Transcripts live in
-each project's `.reel-studio/chats/` (gitignored); `claude --resume <id>` (shown under the input) continues the same session in a terminal.
+each project's `chats/` (gitignored, never synced); `claude --resume <id>` (shown under the input) continues the same session in a terminal.
 
 **Projects**: the selector at the top of the sidebar switches channel. Each project (`projects/<id>/`) has its own
 videos, Mi cuenta, profile, voice and conversations; Inspiración, keys, image sources, the scraper, styles, tools and

@@ -793,7 +793,7 @@ export function moveToVideo(chat: string, slug: string, dir: string) {
 // it goes on there; a second one: it stays where it is (nobody said which), unless its agent then asks for one.
 // A video of the project whose conversations are in dir (a turn pins its folder): the agent's own project, which may not
 // be the open one.
-export const videoOfChats = (dir: string, slug: unknown): slug is string => validSlug(slug) && fs.existsSync(path.join(dir, '..', '..', 'videos', slug));
+export const videoOfChats = (dir: string, slug: unknown): slug is string => validSlug(slug) && fs.existsSync(path.join(dir, '..', 'videos', slug));
 
 export function requestMove(key: string, chat: string, slug: unknown, auto = false) {
   const only = 'solo se le asigna un video a una conversación que no tiene ninguno';
