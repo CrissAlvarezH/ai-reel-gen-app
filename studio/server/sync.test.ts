@@ -108,8 +108,16 @@ const commits = () => fake.log.filter((l) => l.url.endsWith('/commit')).length;
 /* ───── The list ───── */
 
 test('the allow-list: what goes and what never goes', () => {
-  for (const ok of ['ideas.json', 'config/profile.json', 'videos/a/audio/vo.mp3', 'videos/a/public/words.json', 'videos/a/public/mix.wav', 'account/u/abc/reel.json', 'inspiration/u/abc/sheet_01.jpg', 'inspiration/u/abc/sheet_100.jpg', 'sources/items/x.md', 'avatar.png']) assert.ok(classify(ok, 'project'), ok);
-  for (const no of ['.env', 'videos/a/.env', 'videos/a/.env.local', 'config/instagram.json', 'config/chrome.json', 'project.json', 'videos/a/node_modules/x/y.js', 'videos/a/out/v1.mp4', 'videos/a/footage/c.mp4', 'videos/a/public/vo.wav', 'videos/a/public/mix.raw.wav', 'videos/a/public/footage.mp4', 'videos/a/x.raw.mp4', 'videos/a/src/__pycache__/a.pyc', 'videos/a/x.tmp', 'inspiration/u/abc/video.mp4', 'inspiration/u/abc/audio.wav', '.reel-studio/chats/a.json', 'ideas.antes.json', '../fuera', 'videos/../../fuera', '/abs', 'videos/a\\b'])
+  for (const ok of ['ideas.json', 'config/profile.json', 'videos/a/audio/vo.mp3', 'videos/a/public/words.json', 'videos/a/public/mix.wav', 'account/u/abc/reel.json', 'inspiration/u/abc/sheet_01.jpg', 'inspiration/u/abc/sheet_100.jpg', 'sources/items/x.md', 'avatar.png', 'videos/a/out/v1.mp4', 'videos/a/out/final corte.mp4', 'videos/a/out/miniatura.png', 'videos/a/out/v2/version.json', 'videos/a/out/v2/01.png']) assert.ok(classify(ok, 'project'), ok);
+  for (const no of ['.env', 'videos/a/.env', 'videos/a/.env.local', 'config/instagram.json', 'config/chrome.json', 'project.json', 'videos/a/node_modules/x/y.js', 'videos/a/out/v1.raw.mp4', 'videos/a/out/board/t1.png', 'videos/a/out/sheet.png', 'videos/a/out/v2/notas.txt', 'videos/a/footage/c.mp4', 'videos/a/public/vo.wav', 'videos/a/public/mix.raw.wav', 'videos/a/public/footage.mp4', 'videos/a/x.raw.mp4', 'videos/a/src/__pycache__/a.pyc', 'videos/a/x.tmp', 'inspiration/u/abc/video.mp4', 'inspiration/u/abc/audio.wav', '.reel-studio/chats/a.json', 'chats/_general.json', 'ideas.antes.json', '../fuera', 'videos/../../fuera', '/abs', 'videos/a\\b'])
+    assert.equal(classify(no, 'project'), null, no);
+  assert.deepEqual(classify('research/4e62c462/research.json', 'project'), {group: 'research', storage: 'doc'});
+  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/sheet_02.jpg', 'project'), {group: 'research', storage: 'blob'});
+  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/reel.json', 'project'), {group: 'research', storage: 'doc'});
+  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/analysis.json', 'project'), {group: 'research', storage: 'doc'});
+  assert.deepEqual(classify('automation-memory/dd19f3d6.json', 'project'), {group: 'automations', storage: 'doc'});
+  assert.equal(classify('config/research.json', 'project')?.group, 'settings');
+  for (const no of ['research/4e62c462/videos/tiktok-abc123/video.mp4', 'research/4e62c462/videos/tiktok-abc123/audio.wav', 'research/nota.json', 'automation-memory/notas.json'])
     assert.equal(classify(no, 'project'), null, no);
   assert.equal(classify('styles/mio/style.json', 'shared', new Set())?.group, 'styles');
   assert.equal(classify('styles/plano/style.json', 'shared', new Set(['styles/plano'])), null);
@@ -125,7 +133,7 @@ test('first sync uploads what is listed and nothing else', async () => {
   write(A, 'ideas.json', '{"lists":[]}');
   write(A, 'videos/v/audio/vo.mp3', Buffer.alloc(2000, 7));
   write(A, 'videos/v/node_modules/x/a.js', 'no');
-  write(A, 'videos/v/out/v1.mp4', 'no');
+  write(A, 'videos/v/out/board/t1.png', 'no');
   write(A, 'videos/v/.env', 'SECRETO=1');
   write(A, 'config/instagram.json', '{}');
   fs.symlinkSync('/etc/hosts', path.join(A, 'videos/v/enlace'));
@@ -662,7 +670,7 @@ test('the working files of a video do not enqueue; finishing its render does', a
   fs.rmSync(path.join(A, 'videos/v/out/v1.raw.mp4'));
   await until(() => history(A)[0]?.scope === 'video:v' && history(A)[0]?.state === 'done');
   assert.equal(cp.entries.has('videos/v/src/Scene.tsx'), true);
-  assert.equal([...cp.entries.keys()].some((p) => p.includes('/out/')), false);
+  assert.deepEqual([...cp.entries.keys()].filter((p) => p.includes('/out/')), ['videos/v/out/v1.mp4'], 'the render, not its raw');
 });
 
 test('what a sync lands does not enqueue another sync', async () => {

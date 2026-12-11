@@ -3,20 +3,27 @@
 // upload and what the cloud sends back, and anything not listed here stays out.
 import type {SyncGroupId} from '../shared/types.ts';
 
-export const GROUPS: SyncGroupId[] = ['videos', 'ideas', 'settings', 'sources', 'reels', 'automations', 'audit', 'styles'];
+export const GROUPS: SyncGroupId[] = ['videos', 'ideas', 'settings', 'sources', 'reels', 'research', 'automations', 'audit', 'styles'];
 export const isGroup = (v: unknown): v is SyncGroupId => GROUPS.includes(v as SyncGroupId);
 
 export const DOC_LIMIT = 512 * 1024;
-export const FILE_LIMIT = 100 * 1024 * 1024;
+export const FILE_LIMIT = 300 * 1024 * 1024; // a render can weigh what Instagram takes (300 MB)
 
 export type Channel = 'project' | 'shared';
 export type Storage = 'doc' | 'blob';
 export type Classified = {group: SyncGroupId; storage: Storage};
 
-const SETTINGS_DOCS = new Set(['profile', 'voice', 'audience', 'images', 'social', 'account', 'chat', 'checks'].map((n) => `config/${n}.json`));
+const SETTINGS_DOCS = new Set(['profile', 'voice', 'audience', 'images', 'social', 'account', 'chat', 'checks', 'research'].map((n) => `config/${n}.json`));
 const REEL_FILE = /^(account\.json|avatar\.jpg|reel\.json|meta\.json|transcript\.json|analysis\.json|insights\.json|thumb\.jpg|hook\.jpg|sheet_\d+\.jpg)$/;
+// Investigación: research.json and each video's reel.json and analysis.json are documents (the page reads them all at
+// once); the rest of what's worth keeping of a video, files.
+const RESEARCH_DOC = /^research\/[0-9a-f]{8}\/(research\.json|videos\/[^/]+\/(reel|analysis)\.json)$/;
+const RESEARCH_REEL = /^research\/[0-9a-f]{8}\/videos\/[^/]+\/(meta\.json|transcript\.json|thumb\.jpg|hook\.jpg|sheet_\d+\.jpg)$/;
 const VIDEO = /^videos\/([a-z0-9][a-z0-9-]{0,60})\/(.+)$/;
 const JUNK_FILE = /(\.pyc|\.tmp)$/i;
+// Of a video's out/, what's ready to publish from another computer: each render (out/<name>.mp4, not the .raw.mp4 it's
+// made from), its cover, and a carousel's versions (out/vN/: version.json and its slides). Boards and test stills stay here.
+export const RENDER = /^out\/(?:[^/]+\.mp4|miniatura\.(?:png|jpe?g|webp)|v\d+\/(?:version\.json|\d{2,3}\.png))$/i;
 
 // A path from either side, before anything else looks at it: relative, with forward slashes, in NFC, and without any
 // way out of the project. Dotfiles are never synced, which also rules out every .env*.
@@ -29,9 +36,10 @@ export function validPath(rel: unknown): rel is string {
 
 function videoFile(rest: string) {
   const parts = rest.split('/');
-  if (parts[0] === 'out' || parts[0] === 'footage') return false;
   const name = parts.at(-1)!;
   if (JUNK_FILE.test(name) || /\.raw\.mp4$/i.test(name)) return false;
+  if (parts[0] === 'out') return RENDER.test(rest);
+  if (parts[0] === 'footage') return false;
   // mix.wav is what the render plays: without it a video brought to another computer doesn't render.
   return !(parts[0] === 'public' && parts.length === 2 && ((/\.wav$/i.test(name) && name !== 'mix.wav') || name === 'footage.mp4'));
 }
@@ -39,7 +47,7 @@ function videoFile(rest: string) {
 function projectFile(rel: string): Classified | null {
   if (SETTINGS_DOCS.has(rel)) return {group: 'settings', storage: 'doc'};
   if (rel === 'ideas.json') return {group: 'ideas', storage: 'doc'};
-  if (rel === 'automations.json') return {group: 'automations', storage: 'doc'};
+  if (rel === 'automations.json' || /^automation-memory\/[0-9a-f]{8}\.json$/.test(rel)) return {group: 'automations', storage: 'doc'};
   if (rel === 'fact-audit.json') return {group: 'audit', storage: 'doc'};
   if (rel === 'sources/sources.json' || rel === 'sources/items.json') return {group: 'sources', storage: 'doc'};
   if (/^avatar\.(png|jpg|webp)$/.test(rel)) return {group: 'settings', storage: 'blob'};
@@ -47,6 +55,9 @@ function projectFile(rel: string): Classified | null {
   const v = VIDEO.exec(rel);
   if (v) return videoFile(v[2]) ? {group: 'videos', storage: 'blob'} : null;
   if (/^(account|inspiration)\//.test(rel) && REEL_FILE.test(rel.split('/').at(-1)!)) return {group: 'reels', storage: 'blob'};
+  // Investigación: the research and what it found, like Inspiración's reels (the MP4 and WAV stay out).
+  if (RESEARCH_DOC.test(rel)) return {group: 'research', storage: 'doc'};
+  if (RESEARCH_REEL.test(rel)) return {group: 'research', storage: 'blob'};
   return null;
 }
 
@@ -68,7 +79,7 @@ export function pruned(rel: string, channel: Channel) {
   const name = parts.at(-1)!;
   if (name.startsWith('.') || name === 'node_modules' || name === '__pycache__') return true;
   if (channel === 'shared') return name === 'out';
-  return parts.length === 3 && parts[0] === 'videos' && (name === 'out' || name === 'footage');
+  return (parts.length === 3 && parts[0] === 'videos' && name === 'footage') || (parts.length === 4 && parts[2] === 'out' && !/^v\d+$/.test(name));
 }
 
 /* ───── Scopes ───── */
@@ -105,14 +116,15 @@ export function startsOf(scope: Scope, channel: Channel): string[] {
   if (channel === 'shared') return ['LESSONS.md', 'styles', 'formats'];
   const top = ['ideas.json', 'automations.json', 'fact-audit.json', 'avatar.png', 'avatar.jpg', 'avatar.webp'];
   if (scope.kind === 'video') return [`videos/${scope.slug}`];
-  if (scope.kind === 'full') return [...top, 'config', 'sources', 'account', 'inspiration', 'videos'];
+  if (scope.kind === 'full') return [...top, 'config', 'sources', 'account', 'inspiration', 'research', 'automation-memory', 'videos'];
   const of: Record<SyncGroupId, string[]> = {
     videos: ['videos'],
     ideas: ['ideas.json'],
     settings: ['config', 'avatar.png', 'avatar.jpg', 'avatar.webp'],
     sources: ['sources'],
     reels: ['account', 'inspiration'],
-    automations: ['automations.json'],
+    research: ['research'],
+    automations: ['automations.json', 'automation-memory'],
     audit: ['fact-audit.json'],
     styles: [],
   };

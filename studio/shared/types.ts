@@ -91,6 +91,7 @@ export type CarouselDetail = Omit<ReelSummary, 'words'> & {
   automation: string;
   from: {slug: string; title: string | null} | null; // the video whose script it started from (from.txt)
   rendering: boolean; // ./render.sh running from the studio
+  renderError: string | null; // why the last one from the studio failed (its log's last lines), until the next one starts
   installing: boolean; // npm install still running
 };
 
@@ -879,7 +880,7 @@ export type FactAuditView = {settings: FactAuditSettings; agent: string; models:
 
 /* ───── Sync (server/sync.ts, server/sync-queue.ts) ───── */
 
-export type SyncGroupId = 'videos' | 'ideas' | 'settings' | 'sources' | 'reels' | 'automations' | 'audit' | 'styles';
+export type SyncGroupId = 'videos' | 'ideas' | 'settings' | 'sources' | 'reels' | 'research' | 'automations' | 'audit' | 'styles';
 // What a project's sync is doing right now, for the socket.
 export type SyncActivity = 'idle' | 'running' | 'cloning' | 'done' | 'error' | 'confirm' | 'waiting';
 export type SyncGroupSize = {docBytes: number; fileBytes: number; docs: number; files: number};

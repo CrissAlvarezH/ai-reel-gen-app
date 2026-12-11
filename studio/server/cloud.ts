@@ -612,7 +612,7 @@ export const linkOf = (dir: string) => readProjectLink(dir);
 
 export function syncGroups(dir: string) {
   const off = readProjectLink(dir)?.groups ?? {};
-  return new Set((['videos', 'ideas', 'settings', 'sources', 'reels', 'automations', 'audit', 'styles'] as const).filter((g) => off[g] !== false));
+  return new Set((['videos', 'ideas', 'settings', 'sources', 'reels', 'research', 'automations', 'audit', 'styles'] as SyncGroupId[]).filter((g) => off[g] !== false));
 }
 
 export function setSyncGroups(dir: string, groups: Partial<Record<SyncGroupId, boolean>>) {
