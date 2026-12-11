@@ -4,8 +4,7 @@
 // creator's guides, through the agent CLI's ask; nothing is saved until he picks.
 import fs from 'node:fs';
 import path from 'node:path';
-import {IDEA_ICONS, type Audience, type AudienceLevels, type IdeaIcon, type PillarSet, type WantOption} from '../shared/types.ts';
-import {mergeAudience, readAudience, readLevels, readWant} from '../shared/docs/audience.ts';
+import {IDEA_ICONS, type Audience, type AudienceLevels, type AudienceWant, type IdeaIcon, type PillarSet, type WantOption} from '../shared/types.ts';
 import {agentCli} from './agent.ts';
 import {getProfile, setProfile} from './config.ts';
 import {readJson, writeJson} from './platform.ts';
@@ -15,19 +14,43 @@ const FILE = () => path.join(CONFIG, 'audience.json');
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
 const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
-const want = readWant;
-const levels = readLevels;
 
-// The document's rules are in shared/docs/audience.ts (the account's web uses the same ones); this is the file around them.
-export const get = (): Audience => readAudience(readJson(FILE()), getProfile().audience);
+const want = (v: unknown): AudienceWant => {
+  const o = obj(v);
+  return {want: str(o.want, 300), so1: str(o.so1, 300), so2: str(o.so2, 300)};
+};
+const LEVELS = ['unaware', 'problemAware', 'solutionAware', 'productAware'] as const;
+const levels = (v: unknown): AudienceLevels => {
+  const o = obj(v);
+  return {problem: str(o.problem, 200), ...(Object.fromEntries(LEVELS.map((k) => [k, str(o[k], 400)])) as Omit<AudienceLevels, 'problem'>)};
+};
+
+// The file as the page shows it, forgiving of hand edits.
+function read(raw: unknown, who: string): Audience {
+  const o = obj(raw);
+  const p = obj(o.product);
+  return {
+    who,
+    result: str(o.result, 300),
+    product: {what: str(p.what, 300), price: str(p.price, 100), problems: str(p.problems, 1000)},
+    wants: arr(o.wants).map(want).filter((w) => w.want || w.so1 || w.so2).slice(0, 100),
+    problems: [...new Set(arr(o.problems).map((x) => str(x, 200)).filter(Boolean))].slice(0, 50),
+    levels: arr(o.levels).map(levels).filter((l) => l.problem).slice(0, 20),
+    onboarded: o.onboarded === true,
+  };
+}
+
+export const get = (): Audience => read(readJson(FILE()), getProfile().audience);
 // Filled in enough to judge a script against: the onboarding done, with something in it.
 export const configured = (a: Audience) => a.onboarded && !!(a.result || a.wants.length || a.problems.length || a.levels.length);
 
 // Saves what's given; the rest stays. The "who" goes to the profile.
 export function save(input: unknown): Audience {
-  const {doc, who} = mergeAudience(get(), input);
-  writeJson(FILE(), doc);
-  if (who !== null) setProfile({audience: who});
+  const i = obj(input);
+  const next = read({...get(), ...i}, '');
+  const {who: _, ...own} = next;
+  writeJson(FILE(), own);
+  if (typeof i.who === 'string' && i.who.trim() !== getProfile().audience) setProfile({audience: i.who});
   return get();
 }
 

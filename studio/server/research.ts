@@ -22,7 +22,6 @@ import path from 'node:path';
 import {PROJECT_DIR, ROOT, inProject, rel} from './workspace.ts';
 import {readJson, writeJson as writeJsonFile} from './platform.ts';
 import {getKey} from './settings.ts';
-import {hold} from './isolation.ts';
 import {httpError} from './reels.ts';
 import {agentCli} from './agent.ts';
 import {authorName, getProfile} from './config.ts';
@@ -31,14 +30,17 @@ import * as insp from './inspiration.ts';
 import * as pf from './research-platforms.ts';
 import * as sc from './scrapecreators.ts';
 import {transcriberReady, ytdlpReady} from './requirements.ts';
-import * as rules from '../shared/docs/research.ts';
-import {RESEARCH_MAX_ANALYSE, RESEARCH_PLATFORMS} from '../shared/types.ts';
-import type {ReelAnalysis, ReelTranscript, Research, ResearchDetail, ResearchSettings, ResearchSettingsView, ResearchTask, ResearchEstimate, ResearchJob, ResearchPlatform, ResearchRun, ResearchStatus, ResearchVideo, ResearchVideoDetail, ServerEvent} from '../shared/types.ts';
+import {RESEARCH_MAX_ANALYSE, RESEARCH_PLATFORMS, RESEARCH_SINCE, RESEARCH_TASKS} from '../shared/types.ts';
+import type {ReelAnalysis, ReelTranscript, Research, ResearchDetail, ResearchSettings, ResearchSettingsView, ResearchTask, ResearchEstimate, ResearchJob, ResearchOptions, ResearchPlatform, ResearchRun, ResearchStatus, ResearchVideo, ResearchVideoDetail, ServerEvent} from '../shared/types.ts';
 
-export const {ID, KEY} = rules;
-const {PLATFORMS, MAX_QUERIES, cleanQueries} = rules;
+export const ID = /^[a-f0-9]{8}$/;
+export const KEY = /^(tiktok|youtube|instagram)-[A-Za-z0-9_-]{3,40}$/;
+const PLATFORMS = RESEARCH_PLATFORMS.map((p) => p.id) as ResearchPlatform[];
 const label = (p: ResearchPlatform) => RESEARCH_PLATFORMS.find((x) => x.id === p)!.label;
+const MAX_QUERIES = 8;
+const MAX_SECONDS = [60, 90, 180, 600] as const;
 const YT_DETAILS = 20; // Shorts whose details are read per research (the most viewed of the search; 1 credit each)
+const MAX_IG_PER_QUERY = 100;
 const RELEVANCE_BATCH = 50;
 
 const DIR = () => path.join(PROJECT_DIR, 'research');
@@ -54,7 +56,7 @@ const dirs = (p: string) => {
 
 /* ───── Files ───── */
 
-type ResearchFile = rules.ResearchFile;
+type ResearchFile = Pick<Research, 'id' | 'topic' | 'queries' | 'options' | 'created' | 'searched' | 'runs' | 'report' | 'error'>;
 // reel.json: what was found (Found without raw and query), the searches that found it and the agent's read of it.
 type VideoFile = Omit<pf.Found, 'raw' | 'query'> & {key: string; queries: string[]; relevant: boolean | null; reason: string | null; added: number; error?: string | null};
 
@@ -85,7 +87,7 @@ const changed = () => {
   pending = setTimeout(() => broadcast({type: 'research'}), 250);
 };
 
-type Work = {job: ResearchJob; ctrl: AbortController; busy: Map<string, 'processing' | 'analyzing'>; root: string; done: Promise<void>};
+type Work = {job: ResearchJob; ctrl: AbortController; busy: Map<string, 'processing' | 'analyzing'>; root: string};
 const works = new Map<string, Work>(); // by research folder
 class Stopped extends Error {}
 
@@ -98,12 +100,12 @@ export function reset() {
 // Runs fn as the research's job; one at a time per research. Its failure is saved on the research.
 function start(base: string, stage: ResearchJob['stage'], fn: (w: Work) => Promise<void>) {
   if (works.has(base)) throw httpError(409, 'esta investigación ya está trabajando; espera a que termine o detenla');
-  const w: Work = {job: {stage, done: 0, total: 0, started: Date.now()}, ctrl: new AbortController(), busy: new Map(), root: ROOT, done: Promise.resolve()};
+  const w: Work = {job: {stage, done: 0, total: 0, started: Date.now()}, ctrl: new AbortController(), busy: new Map(), root: ROOT};
   works.set(base, w);
   const r = readResearch(base);
   if (r) saveResearch(base, {...r, error: null});
   changed();
-  w.done = fn(w)
+  void fn(w)
     .catch((e) => {
       if (e instanceof Stopped || w.ctrl.signal.aborted || ROOT !== w.root) return;
       console.error(`investigación ${path.basename(base)}:`, e);
@@ -114,21 +116,7 @@ function start(base: string, stage: ResearchJob['stage'], fn: (w: Work) => Promi
       works.delete(base);
       changed();
     });
-  hold(w.done); // asked by a job's agent (its gate): the job lasts as long as this
 }
-// What a research is doing now, for the web (a job of this computer follows it): null when it isn't working. done:
-// when it ends, with the error it saved, if any.
-export function working(project: string | undefined, id: string) {
-  const base = baseOf(project, id);
-  const w = works.get(base);
-  if (!w) return null;
-  return {
-    job: () => ({...w.job}),
-    busy: () => Object.fromEntries(w.busy) as Record<string, 'processing' | 'analyzing'>,
-    done: w.done.then(() => (w.ctrl.signal.aborted ? null : (readResearch(base)?.error ?? null))),
-  };
-}
-
 // After every wait: not stopped, and still in the same workspace.
 const live = (w: Work) => {
   if (w.ctrl.signal.aborted || ROOT !== w.root) throw new Stopped('detenido');
@@ -148,31 +136,102 @@ async function each<T>(xs: T[], n: number, fn: (x: T) => Promise<void>) {
 
 /* ───── Score ───── */
 
-export const score = rules.score;
 const DAY = 86_400_000;
+const metricsOf = (v: VideoFile, now: number) => {
+  const views = v.views;
+  const days = v.posted ? Math.max(1, (now - Date.parse(v.posted)) / DAY) : null;
+  const inter = [v.likes, v.comments, v.shares, v.saves].reduce<number>((s, x) => s + (x ?? 0), 0);
+  return {
+    views,
+    ratio: views != null && v.followers ? views / v.followers : null,
+    perDay: views != null && days ? views / days : null,
+    engagement: views ? inter / views : null,
+  };
+};
+// What each one weighs in the score; one a video lacks (followers, outside TikTok) leaves its weight to the rest.
+const WEIGHTS = {views: 0.25, perDay: 0.35, ratio: 0.2, engagement: 0.2} as const;
+
+// Every video with its metrics and its score against the relevant ones of the research (or all, if none is yet).
+export function score(list: VideoFile[], now = Date.now()) {
+  const m = new Map(list.map((v) => [v.key, metricsOf(v, now)]));
+  const pool = list.filter((v) => v.relevant !== false && v.views != null);
+  const sorted = Object.fromEntries(
+    (Object.keys(WEIGHTS) as (keyof typeof WEIGHTS)[]).map((k) => [k, pool.map((v) => m.get(v.key)![k]).filter((x): x is number => x != null).sort((a, b) => a - b)]),
+  ) as Record<keyof typeof WEIGHTS, number[]>;
+  // The share of the others in the pool below x (ties count half); self: x is one of them, so it doesn't count itself.
+  const pct = (xs: number[], x: number, self: boolean) => {
+    const others = xs.length - (self ? 1 : 0);
+    if (others < 1) return 0.5;
+    let below = 0;
+    let same = 0;
+    for (const y of xs) if (y < x) below++;
+    else if (y === x) same++;
+    return (below + (same - (self ? 1 : 0)) / 2) / others;
+  };
+  const inPool = new Set(pool.map((v) => v.key));
+  return list.map((v) => {
+    const x = m.get(v.key)!;
+    let sum = 0;
+    let weight = 0;
+    for (const k of Object.keys(WEIGHTS) as (keyof typeof WEIGHTS)[]) {
+      const val = x[k];
+      if (val == null || !sorted[k].length) continue;
+      sum += WEIGHTS[k] * pct(sorted[k], val, inPool.has(v.key));
+      weight += WEIGHTS[k];
+    }
+    return {v, ratio: x.ratio, perDay: x.perDay, engagement: x.engagement, score: weight && v.views != null ? Math.round((100 * sum) / weight) : null};
+  });
+}
 
 /* ───── Reading ───── */
 
-const filesOf = (base: string, v: VideoFile, w?: Work): rules.VideoFiles => ({
-  analysis: readJson<ReelAnalysis>(path.join(videoDir(base, v.key), 'analysis.json')),
-  thumb: has(base, v.key, 'thumb.jpg'),
-  processed: processed(base, v.key),
-  busy: w?.busy.get(v.key),
-});
+function view(base: string, v: VideoFile, s: {ratio: number | null; perDay: number | null; engagement: number | null; score: number | null}, w?: Work): ResearchVideo {
+  const analysis = readJson<ReelAnalysis>(path.join(videoDir(base, v.key), 'analysis.json'));
+  return {
+    key: v.key,
+    platform: v.platform,
+    id: v.id,
+    url: v.url,
+    author: v.author,
+    authorName: v.authorName,
+    followers: v.followers,
+    title: v.title,
+    posted: v.posted,
+    duration: v.duration,
+    views: v.views,
+    likes: v.likes,
+    comments: v.comments,
+    shares: v.shares,
+    saves: v.saves,
+    region: v.region,
+    queries: v.queries,
+    relevant: v.relevant,
+    reason: v.reason,
+    ...s,
+    thumb: has(base, v.key, 'thumb.jpg'),
+    state: w?.busy.get(v.key) ?? (v.error ? 'error' : analysis ? 'ready' : processed(base, v.key) ? 'processed' : 'pending'),
+    error: v.error ?? null,
+    analysis,
+  };
+}
 
 // The research's videos, best first (those without a score last).
 function scored(base: string) {
   const w = works.get(base);
-  const list = videos(base);
-  const byKey = new Map(list.map((v) => [v.key, v]));
-  return rules.scored(list, (key) => filesOf(base, byKey.get(key)!, w));
+  return score(videos(base))
+    .map(({v, ...s}) => view(base, v, s, w))
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.views ?? 0) - (a.views ?? 0));
 }
 
 function summary(base: string): Research | null {
   const r = readResearch(base);
   if (!r) return null;
   const vs = videos(base);
-  return rules.summary(r, vs, vs.filter((v) => has(base, v.key, 'analysis.json')).length, works.get(base)?.job ?? null);
+  return {
+    ...r,
+    job: works.get(base)?.job ?? null,
+    counts: {videos: vs.length, relevant: vs.filter((v) => v.relevant !== false).length, analysed: vs.filter((v) => has(base, v.key, 'analysis.json')).length},
+  };
 }
 
 const ready = () => Object.fromEntries(RESEARCH_PLATFORMS.map((p) => [p.id, !!getKey(p.key)])) as Record<ResearchPlatform, boolean>;
@@ -217,14 +276,45 @@ export function file(id: string, key: string, f: string) {
 
 /* ───── Creating and editing ───── */
 
+const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+function cleanQueries(v: unknown) {
+  if (!Array.isArray(v)) throw httpError(400, 'las búsquedas deben ser una lista');
+  const qs = [...new Set(v.map((q) => text(q, 80)).filter(Boolean))];
+  if (!qs.length) throw httpError(400, 'escribe al menos una búsqueda');
+  if (qs.length > MAX_QUERIES) throw httpError(400, `como mucho ${MAX_QUERIES} búsquedas`);
+  return qs;
+}
+function cleanOptions(v: unknown, was: ResearchOptions): ResearchOptions {
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const platforms = o.platforms === undefined ? was.platforms : Array.isArray(o.platforms) ? PLATFORMS.filter((p) => (o.platforms as unknown[]).includes(p)) : [];
+  if (!platforms.length) throw httpError(400, 'elige al menos una plataforma');
+  const sinceDays = o.sinceDays === undefined ? was.sinceDays : Number(o.sinceDays);
+  if (!(RESEARCH_SINCE as readonly number[]).includes(sinceDays)) throw httpError(400, `antigüedad no válida: ${RESEARCH_SINCE.join(', ')} días (0: sin límite)`);
+  const maxSeconds = o.maxSeconds === undefined ? was.maxSeconds : Number(o.maxSeconds);
+  if (!(MAX_SECONDS as readonly number[]).includes(maxSeconds)) throw httpError(400, `duración máxima no válida: ${MAX_SECONDS.join(', ')} s`);
+  const perQuery = o.perQuery === undefined ? was.perQuery : Number(o.perQuery);
+  if (!Number.isInteger(perQuery) || perQuery < 5 || perQuery > MAX_IG_PER_QUERY) throw httpError(400, `de 5 a ${MAX_IG_PER_QUERY} reels de Instagram por búsqueda`);
+  const country = o.country === undefined ? was.country : typeof o.country === 'string' && /^[a-z]{2}$/i.test(o.country.trim()) ? o.country.trim().toUpperCase() : null;
+  return {platforms, sinceDays, maxSeconds, perQuery, country};
+}
+
+// The defaults: the platforms whose key is set (all if none), the last 3 months, up to 3 minutes.
+const DEFAULTS = (): ResearchOptions => {
+  const r = ready();
+  const on = PLATFORMS.filter((p) => r[p]);
+  return {platforms: on.length ? on : PLATFORMS, sinceDays: 90, maxSeconds: 180, perQuery: 30, country: null};
+};
+
 /* ───── Configuración: the model and effort of each of the agent's tasks, per project ───── */
 
-const TIER = rules.TIER;
+const TIER: Record<ResearchTask, 'fast' | 'smart'> = {queries: 'fast', relevance: 'fast', analysis: 'smart', report: 'smart'};
 const settingsFile = () => path.join(PROJECT_DIR, 'config', 'research.json');
 type Ask = {model: 'fast' | 'smart'; use?: string; effort?: string};
-const agent = (): rules.ResearchAgent => ({id: agentCli.id, label: agentCli.label, models: agentCli.models()});
 
-const readSettings = (): ResearchSettings => rules.readSettings(readJson<unknown>(settingsFile()));
+function readSettings(): ResearchSettings {
+  const raw = (readJson<Record<string, {model?: unknown; effort?: unknown}>>(settingsFile()) ?? {}) as Record<string, {model?: unknown; effort?: unknown} | undefined>;
+  return Object.fromEntries(RESEARCH_TASKS.map((t) => [t, {model: typeof raw[t]?.model === 'string' ? raw[t]!.model : '', effort: typeof raw[t]?.effort === 'string' ? raw[t]!.effort : ''}])) as ResearchSettings;
+}
 // How the agent is asked for a task (in the open project): the chosen model if the agent in Ajustes still offers it
 // (else the task's tier: Haiku or Sonnet with Claude), and the chosen effort if that model has it (else the CLI's own).
 function askFor(task: ResearchTask): Ask {
@@ -234,49 +324,72 @@ function askFor(task: ResearchTask): Ask {
   const efforts = models.find((m) => m.id === use)?.efforts ?? [];
   return {model: TIER[task], ...(use ? {use} : {}), ...(s.effort && efforts.includes(s.effort) ? {effort: s.effort} : {})};
 }
-export const settings = (project: string | undefined): ResearchSettingsView => inProject(project, () => rules.settingsView(readJson<unknown>(settingsFile()), agent()));
+function defaultLabel(task: ResearchTask) {
+  const models = agentCli.models();
+  const tier = agentCli.id === 'claude' ? models.find((m) => m.id === (TIER[task] === 'fast' ? 'haiku' : 'sonnet')) : undefined;
+  return tier ? `Predeterminado (${tier.label})` : (models.find((m) => m.id === '')?.label ?? 'Predeterminado');
+}
+
+export function settings(project: string | undefined): ResearchSettingsView {
+  return inProject(project, () => ({
+    agent: agentCli.label,
+    settings: readSettings(),
+    models: agentCli.models().map((m) => ({id: m.id, label: m.label, efforts: m.efforts})),
+    defaults: Object.fromEntries(RESEARCH_TASKS.map((t) => [t, defaultLabel(t)])) as Record<ResearchTask, string>,
+  }));
+}
 
 export function setSettings(project: string | undefined, input: unknown): ResearchSettingsView {
-  inProject(project, () => writeJson(settingsFile(), rules.setSettings(readJson<unknown>(settingsFile()), input, agent())));
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, {model?: unknown; effort?: unknown} | undefined>;
+  inProject(project, () => {
+    const s = readSettings();
+    const models = agentCli.models();
+    for (const t of RESEARCH_TASKS) {
+      const x = i[t];
+      if (!x) continue;
+      const model = typeof x.model === 'string' ? x.model : s[t].model;
+      const m = models.find((y) => y.id === model);
+      if (!m) throw httpError(400, `${agentCli.label} no tiene ese modelo`);
+      const effort = typeof x.effort === 'string' ? x.effort : '';
+      if (effort && !m.efforts.includes(effort)) throw httpError(400, `${m.label} no tiene ese nivel de esfuerzo`);
+      s[t] = {model, effort};
+    }
+    writeJson(settingsFile(), s);
+  });
   return settings(project);
 }
 
 // A new research: saved now with the topic as its only search; the agent's searches (and country) arrive in the
 // background unless they were given (queries).
 export function create(project: string | undefined, input: unknown): Research {
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const topic = text(i.topic, 200);
+  if (!topic) throw httpError(400, 'escribe el tema que quieres investigar');
+  const given = i.queries === undefined ? null : cleanQueries(i.queries);
+  const options = cleanOptions(i, DEFAULTS());
   const root = inProject(project, DIR);
   let id = crypto.randomBytes(4).toString('hex');
   while (fs.existsSync(path.join(root, id))) id = crypto.randomBytes(4).toString('hex');
-  const {research, propose: asked} = rules.newResearch(id, input, ready());
   const base = path.join(root, id);
-  saveResearch(base, research);
-  if (asked) propose(project, id);
-  else changed();
-  return summary(base)!;
-}
-
-// The agent proposes a research's searches (and its country), in the background. A research made on the web asks
-// this computer for it (a job).
-export function propose(project: string | undefined, id: string) {
-  const base = baseOf(project, id);
-  const r0 = readResearch(base)!;
-  if (r0.searched) throw httpError(409, 'ya se buscó: sus búsquedas no cambian');
-  const [prompt, ask] = inProject(project, () => [queriesPrompt(r0.topic), askFor('queries')] as const);
-  start(base, 'queries', async (w) => {
-    const answer = await agentCli.ask(prompt, 'You answer only with the JSON asked for, nothing else.', {...ask, timeout: 3 * 60_000, signal: w.ctrl.signal});
-    live(w);
-    const o = audience.parseJson(answer) as {queries?: unknown; country?: unknown};
-    const r = readResearch(base);
-    if (!r) return;
-    let queries = r.queries;
-    try {
-      queries = cleanQueries(Array.isArray(o.queries) ? o.queries.slice(0, MAX_QUERIES) : []);
-    } catch {
-      throw new Error('el agente no propuso búsquedas: escríbelas tú');
-    }
-    const country = typeof o.country === 'string' && /^[a-z]{2}$/i.test(o.country) ? o.country.toUpperCase() : r.options.country;
-    saveResearch(base, {...r, queries, options: {...r.options, country}});
-  });
+  saveResearch(base, {id, topic, queries: given ?? [topic], options, created: Date.now(), searched: null, runs: [], report: null, error: null});
+  if (!given) {
+    const [prompt, ask] = inProject(project, () => [queriesPrompt(topic), askFor('queries')] as const);
+    start(base, 'queries', async (w) => {
+      const answer = await agentCli.ask(prompt, 'You answer only with the JSON asked for, nothing else.', {...ask, timeout: 3 * 60_000, signal: w.ctrl.signal});
+      live(w);
+      const o = audience.parseJson(answer) as {queries?: unknown; country?: unknown};
+      const r = readResearch(base);
+      if (!r) return;
+      let queries = r.queries;
+      try {
+        queries = cleanQueries(Array.isArray(o.queries) ? o.queries.slice(0, MAX_QUERIES) : []);
+      } catch {
+        throw new Error('el agente no propuso búsquedas: escríbelas tú');
+      }
+      const country = typeof o.country === 'string' && /^[a-z]{2}$/i.test(o.country) ? o.country.toUpperCase() : r.options.country;
+      saveResearch(base, {...r, queries, options: {...r.options, country}});
+    });
+  } else changed();
   return summary(base)!;
 }
 
@@ -302,7 +415,13 @@ Answer with a JSON object: {"queries": ["…"], "country": "CO"}`;
 export function edit(project: string | undefined, id: string, input: unknown): Research {
   const base = baseOf(project, id);
   if (works.has(base)) throw httpError(409, 'espera a que termine lo que está haciendo');
-  saveResearch(base, rules.edit(readResearch(base)!, input));
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const r = readResearch(base)!;
+  // Once searched, its searches and options are what its videos came from: to change them, a copy (create with them).
+  if (r.searched) throw httpError(409, 'ya se buscó y no cambia: para cambiarla, duplícala en una nueva');
+  const topic = i.topic === undefined ? r.topic : text(i.topic, 200);
+  if (!topic) throw httpError(400, 'escribe el tema que quieres investigar');
+  saveResearch(base, {...r, topic, queries: i.queries === undefined ? r.queries : cleanQueries(i.queries), options: cleanOptions(i.options ?? {}, r.options)});
   changed();
   return summary(base)!;
 }
@@ -319,7 +438,8 @@ export function setRelevant(project: string | undefined, id: string, key: string
   const base = baseOf(project, id);
   const v = KEY.test(key) ? readVideo(base, key) : null;
   if (!v) throw httpError(404, 'video no encontrado');
-  saveVideo(base, rules.setRelevant(v, relevant));
+  if (typeof relevant !== 'boolean') throw httpError(400, 'relevant debe ser true o false');
+  saveVideo(base, {...v, relevant, reason: relevant === v.relevant ? v.reason : relevant ? 'marcado a mano como útil' : 'marcado a mano como no útil'});
   changed();
 }
 

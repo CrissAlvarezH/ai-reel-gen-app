@@ -262,25 +262,3 @@ test('a title on several lines stays on its slide\'s line of the audit', () => {
   const script = carousel.scriptOf([{id: 'a', title: 'Dos\nlíneas', text: 'uno\ndos'}]);
   assert.equal(script, 'Lámina 1 (a, «Dos líneas»): uno dos');
 });
-
-test('a render that fails leaves why on the carousel\'s page (only that project\'s), until the next one starts', async () => {
-  const c = dir('uno', slug);
-  write(path.join(c, 'node_modules/.bin/remotion'), '');
-  write(path.join(c, 'render.sh'), 'echo "preparando"\necho "Error: la lámina cifra no compila" >&2\nexit 1\n');
-  const r = await new Promise<{ok: boolean; error?: string}>((resolve) => carousel.render(slug, 'prueba', resolve));
-  assert.equal(r.ok, false);
-  assert.match(r.error!, /la lámina cifra no compila/);
-  assert.equal(reels.carouselDetail(slug).renderError, r.error);
-  ws.openProject('dos');
-  try {
-    assert.equal(reels.carouselDetail(slug).renderError, null);
-  } finally {
-    ws.openProject('uno');
-  }
-  write(path.join(c, 'render.sh'), 'sleep 0.2\necho "out/v9"\n');
-  const done = new Promise<{ok: boolean; version?: string}>((resolve) => carousel.render(slug, 'otra', resolve));
-  assert.equal(reels.carouselDetail(slug).rendering, true);
-  assert.equal(reels.carouselDetail(slug).renderError, null);
-  assert.deepEqual(await done, {ok: true, version: 'v9'});
-  assert.equal(reels.carouselDetail(slug).renderError, null);
-});

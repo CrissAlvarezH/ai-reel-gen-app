@@ -7,13 +7,12 @@
 // (the reel's caption and the video's caption.md or script): own_reels.video and videos.reel.
 import fs from 'node:fs';
 import path from 'node:path';
-import {listProjects, projectDir} from './workspace.ts';
+import {ROOT, listProjects} from './workspace.ts';
 import {readJson} from './platform.ts';
 import {CREATED, createdOf} from './created.ts';
 import {kindIn, manifestIn} from './carousel.ts';
 import {register, read as readIndex, dirs, mtime, median, norm, strs, json, row, words, since, durationWhere, type DB, type DURATIONS} from './db.ts';
 import type {CloudReelMetrics, InspirationProfile, OwnReel, PostedReel, ReelAnalysis, ReelTranscript} from '../shared/types.ts';
-import * as ownRules from '../shared/docs/account.ts';
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const USER = /^[a-z0-9._]{1,30}$/;
@@ -172,7 +171,7 @@ function syncVideos(d: DB, ids: string[]) {
   const addBeat = d.prepare('INSERT INTO video_beats (project, slug, idx, tag, line) VALUES (?, ?, ?, ?, ?)');
   const oldReel = d.prepare('SELECT reel FROM videos WHERE project = ? AND slug = ?');
   for (const id of ids) {
-    const vids = path.join(projectDir(id), 'videos');
+    const vids = path.join(ROOT, 'projects', id, 'videos');
     for (const slug of dirs(vids, (n) => SLUG.test(n))) {
       const dir = path.join(vids, slug);
       const kind = kindIn(dir);
@@ -232,7 +231,7 @@ function syncAccounts(d: DB, ids: string[], configured: Map<string, string | nul
   const oldVideo = d.prepare('SELECT video FROM own_reels WHERE project = ? AND account = ? AND code = ?');
   const accounts: {project: string; a: AccountFile | null; username: string; reels: number}[] = [];
   for (const id of ids) {
-    const accs = path.join(projectDir(id), 'account');
+    const accs = path.join(ROOT, 'projects', id, 'account');
     for (const u of dirs(accs, (n) => USER.test(n))) {
       const dir = path.join(accs, u);
       let count = 0;
@@ -254,17 +253,24 @@ function syncAccounts(d: DB, ids: string[], configured: Map<string, string | nul
         const an = readJson<ReelAnalysis>(path.join(rd, 'analysis.json'));
         const t = readJson<ReelTranscript>(path.join(rd, 'transcript.json'));
         const ins = readJson<InsightsFile>(path.join(rd, 'insights.json'));
-        const o = ownRules.ownRow(c, {reel: r, analysis: an, transcript: t, insights: ins, hashtags, files: new Set(ls(rd))});
+        const m = ins?.metrics;
+        const avgWatch = typeof m?.avgWatchMs === 'number' ? m.avgWatchMs / 1000 : null;
+        const state = r.error ? 'error' : an ? 'ready' : t && mtime(path.join(rd, 'hook.jpg')) ? 'processed' : 'pending';
         const visuals = strs(an?.visuals);
         const takeaways = strs(an?.takeaways);
         const structure = Array.isArray(an?.structure) ? an.structure : [];
+        const search = norm(
+          [r.caption, ...hashtags.map((h) => `#${h}`), r.music, t?.text, an?.topic, an?.hook?.text, an?.hook?.visual, an?.hook?.why, an?.cta, ...visuals, ...takeaways, ...structure.map((s) => s.summary)]
+            .filter(Boolean)
+            .join('\n'),
+        );
         upsert.run(
           ...row([
-            id, u, c, o.url, o.caption, r.posted, r.views, r.likes, r.comments, r.duration, r.music, null,
-            o.engagement, r.metricsAt, r.added, json(hashtags), o.thumb ? 1 : 0, prev,
-            o.state, o.error, t?.language ?? null, t?.words ?? null, t?.wps ?? null, t?.noAudio ? 1 : 0, t?.text ?? null,
+            id, u, c, r.url ?? `https://www.instagram.com/reel/${c}/`, r.caption ?? '', r.posted, r.views, r.likes, r.comments, r.duration, r.music, null,
+            r.views ? ((r.likes ?? 0) + (r.comments ?? 0)) / r.views : null, r.metricsAt, r.added, json(hashtags), mtime(path.join(rd, 'thumb.jpg')) ? 1 : 0, prev,
+            state, r.error ?? null, t?.language ?? null, t?.words ?? null, t?.wps ?? null, t?.noAudio ? 1 : 0, t?.text ?? null,
             an?.topic ?? null, an?.hook?.text ?? null, an?.hook?.visual ?? null, an?.hook?.why ?? null, an?.cta ?? null, json(visuals), json(takeaways), an?.at ?? null, sheets,
-            o.saves, o.shares, o.reach, o.avgWatch, o.retention, o.skipRate, ins?.at ?? null, o.search, sig,
+            m?.saves ?? null, m?.shares ?? null, m?.reach ?? null, avgWatch, avgWatch != null && r.duration ? avgWatch / r.duration : null, m?.skipRate ?? null, ins?.at ?? null, search, sig,
           ]),
         );
         delBeats.run(id, u, c);
@@ -358,11 +364,11 @@ function sync(d: DB) {
   const ids = projects.map((p) => p.id);
   const configured = new Map(
     ids.map((id) => {
-      const u = readJson<{username?: unknown}>(path.join(projectDir(id), 'config', 'account.json'))?.username;
+      const u = readJson<{username?: unknown}>(path.join(ROOT, 'projects', id, 'config', 'account.json'))?.username;
       return [id, typeof u === 'string' && USER.test(u) ? u : null] as const;
     }),
   );
-  const accountFiles = ids.flatMap((id) => dirs(path.join(projectDir(id), 'account')).map((u) => `${id}/${u}:${mtime(path.join(projectDir(id), 'account', u, 'account.json'))}`));
+  const accountFiles = ids.flatMap((id) => dirs(path.join(ROOT, 'projects', id, 'account')).map((u) => `${id}/${u}:${mtime(path.join(ROOT, 'projects', id, 'account', u, 'account.json'))}`));
   const sig = JSON.stringify([projects.map((p) => [p.id, p.name, p.created, p.current, p.videos]), [...configured], accountFiles]);
   const fresh = last?.d !== d || last.sig !== sig;
   if (fresh) {

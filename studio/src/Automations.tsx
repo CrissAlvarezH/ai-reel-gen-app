@@ -13,7 +13,7 @@ import {Textarea} from '@/components/ui/textarea';
 import {cn} from '@/lib/utils';
 import ListSkeleton from '@/components/common/ListSkeleton';
 import EmptyState from '@/components/common/EmptyState';
-import {localZone, nextRun, nextRuns} from '../shared/cron';
+import {nextRun, nextRuns} from '../shared/cron';
 import {ALL_EXTERNAL, MAX_ACCOUNT_REELS} from '../shared/types';
 import {accountApi, automationsApi, chatApi, fmtAgo, inspirationApi, sourcesApi, syncApi, useSocket, type Automation, type AutomationInput, type AutomationRun, type MemoryEntry, type MemoryInput, type MemoryKind, type AutomationRunStep, type AutomationStep, type AutomationsView, type AutomationAgent, type InspirationAccount, type OwnReel, type OwnReelList, type SourcesView} from './api';
 import {useConfirm} from './confirm';
@@ -56,11 +56,8 @@ const STATE: Record<RunState, {label: string; dot: string; variant: 'secondary' 
 };
 const fmtWhen = (d: Date) => d.toLocaleString('es', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
 
-// The zone the form saves a schedule in (this computer's, the browser's on the web): what its hours mean.
-const HERE = localZone();
-
-// "Ver próximas ejecuciones": when this schedule will run, 10 at a time. cloud: Reel Studio en la nube runs it.
-function UpcomingRuns({cron, cloud}: {cron: string; cloud?: boolean}) {
+// "Ver próximas ejecuciones": when this schedule will run, 10 at a time.
+function UpcomingRuns({cron}: {cron: string}) {
   const [open, setOpen] = useState(false);
   const [n, setN] = useState(10);
   const runs = open ? nextRuns(cron, n) : [];
@@ -73,7 +70,7 @@ function UpcomingRuns({cron, cloud}: {cron: string; cloud?: boolean}) {
       <DialogContent className="max-w-sm">
         <DialogTitle>Próximas ejecuciones</DialogTitle>
         <DialogDescription>
-          Con <code className="font-mono text-xs">{cron}</code>, a la hora de este equipo. {cloud ? 'Corre en Reel Studio en la nube.' : 'Solo corre si Reel Studio está abierto.'}
+          Con <code className="font-mono text-xs">{cron}</code>, a la hora de este equipo. Solo corre si Reel Studio está abierto.
         </DialogDescription>
         <ol className="flex max-h-[50vh] flex-col overflow-y-auto">
           {runs.map((d, i) => (
@@ -176,10 +173,7 @@ export function Automations() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold">Automatizaciones</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Flujos con horario, de este proyecto. Cada paso empieza cuando termina el anterior, y si uno falla el flujo se para.{' '}
-            {view?.cloud ? 'Se ejecutan en Reel Studio en la nube a su hora, con los créditos de tu plan; si el servicio está en mantenimiento a esa hora, esa ejecución no se recupera.' : 'Solo se ejecutan con Reel Studio abierto y el Mac encendido y despierto: una hora perdida no se recupera.'}
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">Flujos con horario, de este proyecto. Cada paso empieza cuando termina el anterior, y si uno falla el flujo se para. Solo se ejecutan con Reel Studio abierto y el Mac encendido y despierto: una hora perdida no se recupera.</p>
           {view?.elsewhere && (
             <p className="mt-2 flex flex-wrap items-center gap-2 text-sm">
               Se ejecutan en otro equipo.
@@ -199,7 +193,7 @@ export function Automations() {
         <EmptyState icon={CalendarClock} className="rounded-lg py-10" title="Todavía no hay automatizaciones en este proyecto." />
       )}
       {view?.automations.map((a) => {
-        const next = a.enabled ? nextRun(a.cron, new Date(), a.tz) : null;
+        const next = a.enabled ? nextRun(a.cron) : null;
         const current = runOf(a.id);
         // While it runs, the steps it started with and how each one goes.
         const steps: (AutomationStep & {state?: RunState; summary?: string})[] = current?.steps ?? a.steps;
@@ -241,7 +235,6 @@ export function Automations() {
               <Point icon={CalendarClock}>
                 <p className="text-sm">
                   <code className="text-xs">{a.cron}</code>
-                  {a.tz && a.tz !== HERE && <span className="text-muted-foreground"> · hora de {a.tz}</span>}
                   <span className="text-muted-foreground"> · {a.enabled ? (next ? `próxima: ${fmtWhen(next)}` : 'nunca ocurre') : 'desactivada'}</span>
                 </p>
               </Point>
@@ -261,7 +254,7 @@ export function Automations() {
       })}
       {!!view?.runs.length && <RunHistory runs={view.runs} />}
       {memoryOf && view?.automations.some((a) => a.id === memoryOf) && <MemoryDialog automation={view.automations.find((a) => a.id === memoryOf)!} onClose={() => setMemoryOf(null)} />}
-      {editing && <AutomationForm automation={editing === 'new' ? null : editing} cloud={view?.cloud} onClose={() => setEditing(null)} onSaved={setView} />}
+      {editing && <AutomationForm automation={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={setView} />}
     </main>
   );
 }
@@ -926,7 +919,7 @@ function SourcesStepFields({n, chosen, onChange}: {n: number; chosen: string[]; 
 
 // The schedule: the cron, when it runs next and its shortcuts. IA first: the field and shortcuts give way to one input
 // where he says when in words; the agent writes the cron, and they come back with it set and a line on what it does.
-function CronField({cron, onCron, next, cloud}: {cron: string; onCron: (cron: string) => void; next: Date | null; cloud?: boolean}) {
+function CronField({cron, onCron, next}: {cron: string; onCron: (cron: string) => void; next: Date | null}) {
   const [ai, setAi] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -997,7 +990,7 @@ function CronField({cron, onCron, next, cloud}: {cron: string; onCron: (cron: st
         {next && (
           <>
             {' · '}
-            <UpcomingRuns cron={cron} cloud={cloud} />
+            <UpcomingRuns cron={cron} />
           </>
         )}
       </p>
@@ -1020,7 +1013,7 @@ function CronField({cron, onCron, next, cloud}: {cron: string; onCron: (cron: st
   );
 }
 
-function AutomationForm({automation: a, cloud, onClose, onSaved}: {automation: Automation | null; cloud?: boolean; onClose: () => void; onSaved: (v: AutomationsView) => void}) {
+function AutomationForm({automation: a, onClose, onSaved}: {automation: Automation | null; onClose: () => void; onSaved: (v: AutomationsView) => void}) {
   const [name, setName] = useState(a?.name ?? '');
   const [cron, setCron] = useState(a?.cron ?? '0 9 * * *');
   const [steps, setSteps] = useState<AutomationStep[]>(a?.steps ?? [STEP_KINDS.agent.blank]);
@@ -1044,8 +1037,7 @@ function AutomationForm({automation: a, cloud, onClose, onSaved}: {automation: A
     if (!ready || busy) return;
     setBusy(true);
     setErr('');
-    // Its hours are this computer's: the zone goes with it (the one who runs it may be elsewhere).
-    const input: AutomationInput = {name, cron, ...(HERE ? {tz: HERE} : {}), enabled: a?.enabled ?? true, steps};
+    const input: AutomationInput = {name, cron, enabled: a?.enabled ?? true, steps};
     try {
       onSaved(await (a ? automationsApi.edit(a.id, input) : automationsApi.add(input)));
       onClose();
@@ -1068,7 +1060,7 @@ function AutomationForm({automation: a, cloud, onClose, onSaved}: {automation: A
           <ol>
             <Point icon={CalendarClock}>
               <div className="flex flex-col gap-1.5">
-                <CronField cron={cron} onCron={setCron} next={next} cloud={cloud} />
+                <CronField cron={cron} onCron={setCron} next={next} />
               </div>
             </Point>
             {steps.map((s, i) => (

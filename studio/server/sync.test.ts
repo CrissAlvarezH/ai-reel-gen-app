@@ -8,7 +8,7 @@ import path from 'node:path';
 import {after, beforeEach, test} from 'node:test';
 import type {SyncGroupId} from '../shared/types.ts';
 import {fakeCloud, type FakeProject} from './sync-fake-cloud.ts';
-import {GROUPS, classify, covers, inScope, parseScope, startsOf} from './sync-rules.ts';
+import {GROUPS, classify, parseScope} from './sync-rules.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reel-sync-'));
 process.on('exit', () => fs.rmSync(root, {recursive: true, force: true}));
@@ -108,16 +108,8 @@ const commits = () => fake.log.filter((l) => l.url.endsWith('/commit')).length;
 /* ───── The list ───── */
 
 test('the allow-list: what goes and what never goes', () => {
-  for (const ok of ['ideas.json', 'config/profile.json', 'videos/a/audio/vo.mp3', 'videos/a/public/words.json', 'videos/a/public/mix.wav', 'account/u/abc/reel.json', 'inspiration/u/abc/sheet_01.jpg', 'inspiration/u/abc/sheet_100.jpg', 'sources/items/x.md', 'avatar.png', 'videos/a/out/v1.mp4', 'videos/a/out/final corte.mp4', 'videos/a/out/miniatura.png', 'videos/a/out/v2/version.json', 'videos/a/out/v2/01.png']) assert.ok(classify(ok, 'project'), ok);
-  for (const no of ['.env', 'videos/a/.env', 'videos/a/.env.local', 'config/instagram.json', 'config/chrome.json', 'project.json', 'videos/a/node_modules/x/y.js', 'videos/a/out/v1.raw.mp4', 'videos/a/out/board/t1.png', 'videos/a/out/sheet.png', 'videos/a/out/v2/notas.txt', 'videos/a/footage/c.mp4', 'videos/a/public/vo.wav', 'videos/a/public/mix.raw.wav', 'videos/a/public/footage.mp4', 'videos/a/x.raw.mp4', 'videos/a/src/__pycache__/a.pyc', 'videos/a/x.tmp', 'inspiration/u/abc/video.mp4', 'inspiration/u/abc/audio.wav', '.reel-studio/chats/a.json', 'ideas.antes.json', '../fuera', 'videos/../../fuera', '/abs', 'videos/a\\b'])
-    assert.equal(classify(no, 'project'), null, no);
-  assert.deepEqual(classify('research/4e62c462/research.json', 'project'), {group: 'research', storage: 'doc'});
-  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/sheet_02.jpg', 'project'), {group: 'research', storage: 'blob'});
-  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/reel.json', 'project'), {group: 'research', storage: 'doc'});
-  assert.deepEqual(classify('research/4e62c462/videos/tiktok-abc123/analysis.json', 'project'), {group: 'research', storage: 'doc'});
-  assert.deepEqual(classify('automation-memory/dd19f3d6.json', 'project'), {group: 'automations', storage: 'doc'});
-  assert.equal(classify('config/research.json', 'project')?.group, 'settings');
-  for (const no of ['research/4e62c462/videos/tiktok-abc123/video.mp4', 'research/4e62c462/videos/tiktok-abc123/audio.wav', 'research/nota.json', 'automation-memory/notas.json'])
+  for (const ok of ['ideas.json', 'config/profile.json', 'videos/a/audio/vo.mp3', 'videos/a/public/words.json', 'videos/a/public/mix.wav', 'account/u/abc/reel.json', 'inspiration/u/abc/sheet_01.jpg', 'inspiration/u/abc/sheet_100.jpg', 'sources/items/x.md', 'avatar.png']) assert.ok(classify(ok, 'project'), ok);
+  for (const no of ['.env', 'videos/a/.env', 'videos/a/.env.local', 'config/instagram.json', 'config/chrome.json', 'project.json', 'videos/a/node_modules/x/y.js', 'videos/a/out/v1.mp4', 'videos/a/footage/c.mp4', 'videos/a/public/vo.wav', 'videos/a/public/mix.raw.wav', 'videos/a/public/footage.mp4', 'videos/a/x.raw.mp4', 'videos/a/src/__pycache__/a.pyc', 'videos/a/x.tmp', 'inspiration/u/abc/video.mp4', 'inspiration/u/abc/audio.wav', '.reel-studio/chats/a.json', 'ideas.antes.json', '../fuera', 'videos/../../fuera', '/abs', 'videos/a\\b'])
     assert.equal(classify(no, 'project'), null, no);
   assert.equal(classify('styles/mio/style.json', 'shared', new Set())?.group, 'styles');
   assert.equal(classify('styles/plano/style.json', 'shared', new Set(['styles/plano'])), null);
@@ -127,31 +119,13 @@ test('the allow-list: what goes and what never goes', () => {
   assert.deepEqual(parseScope('group:ideas'), {kind: 'group', group: 'ideas'});
 });
 
-test('conversations travel with the videos, as blobs (a long one passes the size of a document)', () => {
-  assert.deepEqual(classify('chats/_general.json', 'project'), {group: 'videos', storage: 'blob'});
-  assert.deepEqual(classify('chats/un-video.json', 'project'), {group: 'videos', storage: 'blob'});
-  for (const no of ['chats/../x.json', 'chats/a/b.json', 'chats/Mayus.json', 'chats/a.json.tmp', 'chats/a.txt'])
-    assert.equal(classify(no, 'project'), null, no);
-  const chats = parseScope('chats')!;
-  assert.deepEqual(chats, {kind: 'chats'});
-  assert.ok(inScope('chats/_general.json', 'videos', chats));
-  assert.ok(!inScope('videos/a/script.md', 'videos', chats));
-  // A video's job takes its conversation along; the whole group covers the chats' own job.
-  const video = parseScope('video:un-video')!;
-  assert.ok(inScope('chats/un-video.json', 'videos', video));
-  assert.ok(!inScope('chats/otro.json', 'videos', video));
-  assert.ok(startsOf(video, 'project').includes('chats/un-video.json'));
-  assert.ok(covers('group:videos', 'chats'));
-  assert.ok(!covers('group:ideas', 'chats'));
-});
-
 /* ───── The protocol ───── */
 
 test('first sync uploads what is listed and nothing else', async () => {
   write(A, 'ideas.json', '{"lists":[]}');
   write(A, 'videos/v/audio/vo.mp3', Buffer.alloc(2000, 7));
   write(A, 'videos/v/node_modules/x/a.js', 'no');
-  write(A, 'videos/v/out/board/t1.png', 'no');
+  write(A, 'videos/v/out/v1.mp4', 'no');
   write(A, 'videos/v/.env', 'SECRETO=1');
   write(A, 'config/instagram.json', '{}');
   fs.symlinkSync('/etc/hosts', path.join(A, 'videos/v/enlace'));
@@ -688,7 +662,7 @@ test('the working files of a video do not enqueue; finishing its render does', a
   fs.rmSync(path.join(A, 'videos/v/out/v1.raw.mp4'));
   await until(() => history(A)[0]?.scope === 'video:v' && history(A)[0]?.state === 'done');
   assert.equal(cp.entries.has('videos/v/src/Scene.tsx'), true);
-  assert.deepEqual([...cp.entries.keys()].filter((p) => p.includes('/out/')), ['videos/v/out/v1.mp4'], 'the render, not its raw');
+  assert.equal([...cp.entries.keys()].some((p) => p.includes('/out/')), false);
 });
 
 test('what a sync lands does not enqueue another sync', async () => {
@@ -702,58 +676,6 @@ test('what a sync lands does not enqueue another sync', async () => {
   await sync(B);
   await sleep(400);
   assert.equal(jobs(B).length + history(B).length, 0);
-});
-
-/* ───── The motor's pull ───── */
-
-test('the motor brings down what another computer changed, with nobody pressing anything', async () => {
-  write(A, 'ideas.json', '{"i":1}', 1_700_000_000_000);
-  await sync(A);
-  await sync(B);
-  firstFull(B);
-  write(A, 'ideas.json', '{"i":2}', 1_700_000_100_000);
-  await sync(A);
-  await queue.pullOnce();
-  await until(() => history(B)[0]?.scope === 'full' && history(B)[0]?.state === 'done');
-  assert.equal(read(B, 'ideas.json'), '{"i":2}');
-  assert.equal(jobs(A).length + history(A).length, 0, 'A never had its first full: the pull leaves it alone');
-  await queue.pullOnce();
-  assert.equal(jobs(B).length, 0, 'nothing new the second time: no job');
-  assert.equal(history(B).length, 1);
-});
-
-test('the pull ignores what is already here, switched off, outside the list, or in a video an agent is working on', () => {
-  const entries = [
-    {path: 'ideas.json', rev: 5},
-    {path: 'config/profile.json', rev: 7},
-    {path: 'videos/v/a.txt', rev: 8},
-    {path: 'videos/w/a.txt', rev: 9},
-    {path: '../fuera', rev: 10},
-    {path: 'videos/w/out/v1.mp4', rev: 11},
-  ];
-  const news = queue.remoteNews(entries, {'ideas.json': {rev: 5}}, new Set<SyncGroupId>(['ideas', 'videos']), (slug) => slug === 'v');
-  assert.deepEqual(news.map((e) => e.path), ['videos/w/a.txt', 'videos/w/out/v1.mp4']);
-});
-
-test('the pull does not queue a second job while one waits', async () => {
-  write(A, 'ideas.json', '{"i":1}', 1_700_000_000_000);
-  await sync(A);
-  await sync(B);
-  firstFull(B);
-  write(A, 'ideas.json', '{"i":2}', 1_700_000_100_000);
-  await sync(A);
-  // A job already waiting for its retry: that one will read the news when it runs.
-  const waiting = {id: 'w1', scope: 'group:ideas', state: 'pending', trigger: 'auto', created: 1, started: null, ended: null, attempts: 1, nextAt: Date.now() + 60_000, waiting: 'Se reintenta', error: null, confirmDeletes: false, deletes: 0, done: 0, total: 0, stats: null, warnings: []};
-  fs.writeFileSync(path.join(B, '.reel-studio/sync-queue.json'), JSON.stringify({jobs: [waiting], history: []}));
-  await queue.pullOnce();
-  assert.deepEqual(jobs(B).map((j) => j.scope), ['group:ideas']);
-});
-
-test('the heartbeat says which version runs and whether it is the motor', async () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8'));
-  cloud.startHeartbeat(true);
-  await until(() => fake.log.some((l) => l.url === '/api/studio/heartbeat'));
-  assert.deepEqual(fake.log.find((l) => l.url === '/api/studio/heartbeat')!.body, {version: pkg.version, headless: true});
 });
 
 /* ───── Conflicts, primary, bringing a project over ───── */
@@ -854,70 +776,6 @@ test('a project brought over knows another computer runs its automations', async
   await until(() => fs.existsSync(projectFile('con-principal')));
   await until(() => !queue.partial(other.id));
   assert.equal(cloud.runsElsewhere(path.join(root, 'projects/con-principal')), true);
-});
-
-test('the motor brings the projects made on the web by itself, once, and takes their automations', async () => {
-  const made = fake.addProject(randomUUID(), 'hecho-en-la-web', 'Hecho en la web');
-  made.origin = 'web';
-  made.entries = new Map(cp.entries);
-  made.rev = cp.rev;
-  const fromApp = fake.addProject(randomUUID(), 'de-otro-equipo', 'De otro equipo');
-  const taken = fake.addProject(randomUUID(), 'ya-tomado', 'Ya tomado');
-  taken.origin = 'web';
-  taken.primaryDeviceId = 'el-otro-equipo';
-  await queue.adoptWebProjects();
-  await until(() => fs.existsSync(projectFile('hecho-en-la-web')));
-  await until(() => !queue.partial(made.id));
-  assert.equal(made.primaryDeviceId, cloud.deviceId(), 'its automations run here');
-  assert.equal(fs.existsSync(projectFile('de-otro-equipo')), false, 'one made on a computer waits to be asked for');
-  assert.equal(fs.existsSync(projectFile('ya-tomado')), false, 'one another computer runs stays there');
-  assert.ok(fromApp && taken);
-  // Deleted here: it doesn't come back.
-  fs.rmSync(path.join(root, 'projects/hecho-en-la-web'), {recursive: true});
-  assert.deepEqual(await queue.adoptWebProjects(), []);
-  assert.equal(fs.existsSync(projectFile('hecho-en-la-web')), false);
-});
-
-test('the motor runs what the web asks, checked again here, and tells the account how each run goes', async () => {
-  const jobs = await import('./motor-jobs.ts');
-  cloud.RUN_REPORT_MS.wait = 10;
-  const auto = {id: 'aaaa1111', name: 'Mi cuenta', cron: '0 9 * * *', enabled: true, created: 1, steps: [{type: 'account', limit: 3}]};
-  write(A, 'automations.json', JSON.stringify({automations: [auto], runs: []}));
-  const finished = () => fake.log.filter((l) => l.url.endsWith('/finish')).map((l) => ({url: l.url, ...(l.body as {status: string; result: unknown})}));
-  await jobs.runJob({id: 'j1', projectId: cp.id, type: 'automation.run', params: {automation: 'aaaa1111'}});
-  const [ran] = finished();
-  assert.deepEqual([ran.url, ran.status], ['/api/motor/jobs/j1/finish', 'done']);
-  const runId = (ran.result as {run: string}).run;
-  // This project has no Mi cuenta set up: the step fails, and the account learns it.
-  const reported = () => fake.log.filter((l) => l.url === '/api/motor/automation-runs').map((l) => l.body as {projectId: string; run: {id: string; state: string}});
-  await until(() => reported().some((r) => r.run.id === runId && r.run.state === 'error'));
-  assert.equal(reported()[0].projectId, cp.id);
-  for (const [job, why] of [
-    [{id: 'j2', projectId: randomUUID(), type: 'automation.run', params: {automation: 'aaaa1111'}}, /no está en este equipo/],
-    [{id: 'j3', projectId: cp.id, type: 'shell.exec', params: {cmd: 'rm -rf /'}}, /no existe/],
-    [{id: 'j4', projectId: cp.id, type: 'automation.run', params: {automation: '../x'}}, /no es válida/],
-    [{id: 'j5', projectId: cp.id, type: 'automation.run', params: {automation: 'bbbb2222'}}, /no existe/],
-  ] as const) {
-    await jobs.runJob(job as never);
-    const f = finished().at(-1)!;
-    assert.equal(f.status, 'error', job.id);
-    assert.match((f.result as {error: string}).error, why);
-  }
-});
-
-test('a job about something just made on the web brings it first, then runs', async () => {
-  const jobs = await import('./motor-jobs.ts');
-  queue.runNow(idA, {scope: 'full'});
-  await until(() => history(A)[0]?.state === 'done');
-  // The web adds an automation: the account has it, this computer not yet.
-  const auto = {id: 'cccc3333', name: 'Hecha en la web', cron: '0 9 * * *', enabled: true, created: 1, steps: [{type: 'account', limit: 3}]};
-  const content = JSON.stringify({automations: [auto]});
-  cp.rev++;
-  cp.entries.set('automations.json', {path: 'automations.json', rev: cp.rev, sha256: sha(content), size: content.length, mtime: Date.now(), deleted: false, storage: 'doc', content});
-  await jobs.runJob({id: 'j9', projectId: cp.id, type: 'automation.run', params: {automation: 'cccc3333'}, rev: cp.rev});
-  const f = fake.log.filter((l) => l.url === '/api/motor/jobs/j9/finish').map((l) => l.body as {status: string; result: unknown})[0];
-  assert.equal(f.status, 'done', JSON.stringify(f.result));
-  assert.match(fs.readFileSync(path.join(A, 'automations.json'), 'utf8'), /Hecha en la web/);
 });
 
 test('changes in a video an agent is working on stay as pending, not as synced', async () => {

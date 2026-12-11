@@ -10,23 +10,20 @@
 //
 // Reordering, adding or duplicating a slide only changes the draft; the agent (or Renderizar) makes the next version.
 import crypto from 'node:crypto';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type {CarouselDetail, CarouselSlide, CarouselSlideEntry, CarouselVersion, CommentSlide, ProgressStep, PublicationKind} from '../shared/types.ts';
 import {readJson, writeJson} from './platform.ts';
 import {VIDEOS} from './workspace.ts';
 import {createdOf} from './created.ts';
-import {currentJob, isolating, meter, spawnIsolated} from './isolation.ts';
-import {SLIDE_ID, scriptOf, slidesOf} from '../shared/docs/audit.ts';
-import {pngSize, zip} from '../shared/docs/zip.ts';
-
-export {pngSize};
 
 export const KIND_FILE = 'kind.txt';
 export const MANIFEST = 'carousel.json';
 export const WIDTH = 1080;
 export const HEIGHT = 1350;
-export {SLIDE_ID};
+export const SLIDE_ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
 export const MAX_SLIDES = 10; // the most Instagram's API publishes in a carousel (its app takes 20)
 
 const httpError = (status: number, message: string) => Object.assign(new Error(message), {status});
@@ -63,7 +60,15 @@ const clean = (s: unknown, max: number) => (typeof s === 'string' ? s.slice(0, m
 // What carousel.json says, made safe to use: unknown fields dropped, bad or repeated ids left out.
 export function manifestIn(dir: string): Manifest {
   const raw = readJson<{width?: unknown; height?: unknown; slides?: unknown}>(path.join(dir, MANIFEST)) ?? {};
-  const slides = slidesOf(raw);
+  const seen = new Set<string>();
+  const slides = (Array.isArray(raw.slides) ? raw.slides : []).flatMap((x): CarouselSlideEntry[] => {
+    const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+    const id = typeof o.id === 'string' ? o.id : '';
+    if (!SLIDE_ID.test(id) || seen.has(id)) return [];
+    seen.add(id);
+    const notes = clean(o.notes, 2000);
+    return [{id, title: clean(o.title, 200), text: clean(o.text, 4000), ...(notes ? {notes} : {})}];
+  });
   const size = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 240 && v <= 4096 ? Math.round(v) : d);
   return {width: size(raw.width, WIDTH), height: size(raw.height, HEIGHT), slides};
 }
@@ -177,10 +182,6 @@ export function summaryParts(slug: string) {
 export const installs = new Set<string>();
 const renders = new Map<string, {log: string}>();
 export const rendering = (slug: string) => renders.has(slug);
-// Why the last render failed, by the carousel's folder (a slug may repeat across projects), so its page says it (on the
-// web there's no chat to). Only in memory, like the render itself.
-const failed = new Map<string, string>();
-export const renderError = (slug: string) => failed.get(dirOf(slug)) ?? null;
 
 export function detailParts(slug: string, vers: CarouselVersion[], slides: CarouselSlide[]) {
   const dir = dirOf(slug);
@@ -197,7 +198,6 @@ export function detailParts(slug: string, vers: CarouselVersion[], slides: Carou
     automation: read(path.join(dir, 'automatizacion.json')) ?? '',
     from: from && fs.existsSync(path.join(VIDEOS, from)) ? {slug: from, title: read(path.join(VIDEOS, from, 'title.txt'))?.trim() || null} : null,
     rendering: rendering(slug),
-    renderError: renderError(slug),
     installing: installs.has(slug),
   } satisfies Partial<CarouselDetail>;
 }
@@ -278,35 +278,80 @@ export function removeSlide(slug: string, id: string) {
 export function render(slug: string, note: string, onDone: (r: {ok: boolean; version?: string; error?: string}) => void) {
   const dir = dirOf(slug);
   if (renders.has(slug)) throw httpError(409, 'ya se está renderizando');
-  // In a container its dependencies are installed there first if they aren't (a carousel that came from the account
-  // has none): those of this computer wouldn't run on Linux.
-  if (installs.has(slug) || (!isolating() && !fs.existsSync(path.join(dir, 'node_modules', '.bin', 'remotion')))) throw httpError(409, 'aún se están instalando sus dependencias');
+  if (installs.has(slug) || !fs.existsSync(path.join(dir, 'node_modules', '.bin', 'remotion'))) throw httpError(409, 'aún se están instalando sus dependencias');
   if (!manifest(slug).slides.length) throw httpError(400, 'el carrusel no tiene láminas todavía');
   const job = {log: ''};
   renders.set(slug, job);
-  failed.delete(dir);
-  const args = isolating() ? ['-c', '[ -x node_modules/.bin/remotion ] || npm install --no-audit --no-fund --silent; exec bash render.sh "$1"', 'render'] : ['render.sh'];
-  const p = spawnIsolated('render', 'bash', [...args, note.slice(0, 200)], {cwd: dir});
-  // Its seconds go to the job that asked for it (the central motor charges them).
-  const by = currentJob();
-  const started = Date.now();
+  const p = spawn('bash', ['render.sh', note.slice(0, 200)], {cwd: dir, env: process.env});
   const add = (d: Buffer) => (job.log = (job.log + d).slice(-4000));
   p.stdout.on('data', add);
   p.stderr.on('data', add);
   const end = (ok: boolean) => {
     if (!renders.delete(slug)) return;
-    meter({kind: 'render_seconds', amount: Math.round((Date.now() - started) / 100) / 10}, by);
     const version = /out\/(v\d+)\s*$/.exec(job.log.trim())?.[1];
-    if (ok && version) return onDone({ok, version});
-    const error = job.log.trim().split('\n').slice(-6).join('\n') || 'falló el render';
-    failed.set(dir, error);
-    onDone({ok: false, error});
+    onDone(ok && version ? {ok, version} : {ok: false, error: job.log.trim().split('\n').slice(-6).join('\n') || 'falló el render'});
   };
   p.on('error', () => end(false));
   p.on('close', (code) => end(code === 0));
 }
 
 /* ───── Export ───── */
+
+// Width and height of a PNG, from its header.
+export function pngSize(buf: Buffer): {width: number; height: number} | null {
+  if (buf.length < 24 || buf.readUInt32BE(0) !== 0x89504e47 || buf.toString('latin1', 12, 16) !== 'IHDR') return null;
+  return {width: buf.readUInt32BE(16), height: buf.readUInt32BE(20)};
+}
+
+// A plain zip (stored: PNGs don't compress further), enough for Finder, Windows and phones.
+export function zip(files: {name: string; data: Buffer}[]): Buffer {
+  const parts: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  for (const f of files) {
+    const name = Buffer.from(f.name, 'utf8');
+    const crc = zlib.crc32(f.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // names in UTF-8
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(time, 10);
+    local.writeUInt16LE(date, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(f.data.length, 18);
+    local.writeUInt32LE(f.data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0x0800, 8);
+    cd.writeUInt16LE(0, 10);
+    cd.writeUInt16LE(time, 12);
+    cd.writeUInt16LE(date, 14);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(f.data.length, 20);
+    cd.writeUInt32LE(f.data.length, 24);
+    cd.writeUInt16LE(name.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    parts.push(local, name, f.data);
+    central.push(cd, name);
+    offset += local.length + name.length + f.data.length;
+  }
+  const size = central.reduce((n, b) => n + b.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(size, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, ...central, end]);
+}
 
 // A version's images, numbered in its order (01.png…), with the caption, the credits and the comment automation as
 // they are now, in one zip named after the carousel and the version. Every image must be the carousel's size.
@@ -334,7 +379,10 @@ export function exportVersion(slug: string, name: unknown) {
 
 // The carousel's text, one line per slide, for the audit (fact-audit.ts) and the agent: "Lámina 2 (id): text".
 // Slides without text are left out, keeping each one's real number.
-export {scriptOf};
+export function scriptOf(slides: CarouselSlideEntry[]) {
+  const line = (t: string) => t.replace(/\s+/g, ' ').trim();
+  return slides.flatMap((s, i) => (s.text.trim() ? [`Lámina ${i + 1} (${s.id}${line(s.title) ? `, «${line(s.title)}»` : ''}): ${line(s.text)}`] : [])).join('\n');
+}
 
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9%$.,]+/g, ' ').trim();
 // The slide a claim quoted from scriptOf() is on: the one named in it, else the one whose text shares most of its words.

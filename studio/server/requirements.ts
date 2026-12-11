@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {IS_MAC, IS_WIN, PY, needsShell, output as out, venvPython, which} from './platform.ts';
-import {ROOT, VIDEOS, listProjects, projectDir} from './workspace.ts';
+import {ROOT, VIDEOS, listProjects} from './workspace.ts';
 import {listStyles} from './styles.ts';
 import {listFormats} from './formats.ts';
 import {httpError} from './reels.ts';
@@ -91,7 +91,7 @@ const footageFormatsUsed = () => {
 const inspirationUsed = () =>
   listProjects().some(({id}) => {
     try {
-      return fs.readdirSync(path.join(projectDir(id), 'inspiration')).some((n) => !n.startsWith('.'));
+      return fs.readdirSync(path.join(ROOT, 'projects', id, 'inspiration')).some((n) => !n.startsWith('.'));
     } catch {
       return false;
     }
@@ -171,7 +171,7 @@ export async function ytdlpReady() {
 const researchUsed = () =>
   listProjects().some(({id}) => {
     try {
-      return fs.readdirSync(path.join(projectDir(id), 'research')).some((n) => !n.startsWith('.'));
+      return fs.readdirSync(path.join(ROOT, 'projects', id, 'research')).some((n) => !n.startsWith('.'));
     } catch {
       return false;
     }

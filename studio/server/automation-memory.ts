@@ -1,33 +1,44 @@
 // Memoria de las automatizaciones: what each automation's agents keep from one run to the next, one entry per thing
 // (shared/types.ts: notes, pending, done, the runs' summaries). The source of truth is
 // projects/<id>/automation-memory/<automation>.json, written only here: the page through the API, the agents through
-// tools/memory.py, with the rules of shared/docs/memory.ts (the account's web uses the same ones on the synced file).
-// The studio's index (db.ts) has them in automation_memory, for search and for the agent's queries.
+// tools/memory.py. The studio's index (db.ts) has them in automation_memory, for search and for the agent's queries.
+// It stays on this computer, like the runs: it isn't on the sync's allow-list.
 //
 // An agent doesn't get the whole memory: brief() is what it starts with (the notes, what's pending, what's pinned and
 // the last runs). What's done it looks up (check, search) before doing something that could be a repeat, so that
 // history can grow without costing anything until it's needed.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import * as rules from '../shared/docs/memory.ts';
 import {MEMORY_KINDS, type AutomationMemory, type MemoryEntry, type MemoryInput, type MemoryKind} from '../shared/types.ts';
 import {register, open as openIndex, sync as syncIndex, mtime, norm, row, words, type DB} from './db.ts';
 import {readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
 import {listProjects, projectDir, rel} from './workspace.ts';
 
-export const {MAX_TEXT, MAX_ENTRIES} = rules;
+export const MAX_TEXT = 2000;
+const MAX_KEY = 200;
+export const MAX_ENTRIES = 5000;
+const KEEP_RUNS = 300; // run summaries kept (the oldest unpinned ones go)
 const LAST_RUNS = 3; // in the brief
 const BRIEF_LIMIT = 15_000;
 const DIR = 'automation-memory';
 
 export const fileOf = (project: string, automation: string) => path.join(projectDir(project), DIR, `${automation}.json`);
+const newId = () => crypto.randomBytes(4).toString('hex');
+const sameKey = (a: string, b: string) => norm(a.trim()) === norm(b.trim());
+
+const valid = (e: unknown): e is MemoryEntry => {
+  const x = e as MemoryEntry;
+  return !!x && typeof x === 'object' && typeof x.id === 'string' && MEMORY_KINDS.includes(x.kind) && typeof x.text === 'string';
+};
 
 // strict, before a change: a file that's there but can't be read stops it, so its entries aren't written over.
 function load(project: string, automation: string, strict = false): MemoryEntry[] {
   const file = fileOf(project, automation);
-  const raw = fs.existsSync(file) ? (readJson<unknown>(file) ?? null) : undefined;
-  return rules.readEntries(raw, strict, rel(file));
+  const raw = readJson<{entries?: unknown}>(file);
+  if (strict && fs.existsSync(file) && !Array.isArray(raw?.entries)) throw httpError(500, `no se puede leer ${rel(file)}: arréglalo o bórralo`);
+  return Array.isArray(raw?.entries) ? raw.entries.filter(valid) : [];
 }
 
 function save(project: string, automation: string, entries: MemoryEntry[]) {
@@ -122,7 +133,8 @@ function reindex(project: string, automation: string) {
 /* ───── Reading ───── */
 
 const newest = (a: MemoryEntry, b: MemoryEntry) => b.updated - a.updated;
-export const view = (project: string, automation: string): AutomationMemory => rules.view(load(project, automation));
+// Newest first; on a tie, the one written last (the file keeps the order they were written in).
+export const view = (project: string, automation: string): AutomationMemory => ({entries: load(project, automation).reverse().sort(newest)});
 
 export type SearchQuery = {q?: string; kind?: string; limit?: number};
 export function search(project: string, automation: string, {q, kind, limit = 30}: SearchQuery): MemoryEntry[] {
@@ -147,7 +159,10 @@ export function search(project: string, automation: string, {q, kind, limit = 30
 }
 
 // Whether something is already done: the done entry with that key (case and accents aside), or null.
-export const check = (project: string, automation: string, key: string) => rules.check(load(project, automation), key);
+export const check = (project: string, automation: string, key: string) => {
+  if (!key.trim()) throw httpError(400, 'falta la clave');
+  return load(project, automation).find((e) => e.kind === 'done' && e.key && sameKey(e.key, key)) ?? null;
+};
 
 const fmtDay = (ms: number) => new Date(ms).toLocaleDateString('es', {day: 'numeric', month: 'short', year: 'numeric'});
 const fmtWhen = (ms: number) => new Date(ms).toLocaleString('es', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -193,22 +208,103 @@ export function brief(project: string, automation: string, tool = 'memory.py') {
 
 /* ───── Writing ───── */
 
+const text = (v: unknown) => {
+  const t = typeof v === 'string' ? v.trim() : '';
+  if (!t || t.length > MAX_TEXT) throw httpError(400, `cada entrada lleva un texto de hasta ${MAX_TEXT} caracteres`);
+  return t;
+};
+const keyOf = (v: unknown) => {
+  if (typeof v !== 'string') throw httpError(400, 'la clave es un texto');
+  const k = v.trim();
+  if (k.length > MAX_KEY) throw httpError(400, `la clave admite hasta ${MAX_KEY} caracteres`);
+  return k;
+};
+const writable = (v: unknown): Exclude<MemoryKind, 'run'> => {
+  if (v === 'note' || v === 'pending' || v === 'done') return v;
+  throw httpError(400, 'el tipo es note, pending o done (las ejecuciones las anota el studio)');
+};
+
 // A done entry whose key is already there updates that one: one entry per key.
 export function add(project: string, automation: string, input: MemoryInput, by: MemoryEntry['by'], run?: string): {entry: MemoryEntry; existed: boolean} {
-  const {entries, entry, existed} = rules.add(load(project, automation, true), input, by, run);
+  const kind = writable(input.kind);
+  const fields: Partial<MemoryEntry> = {text: text(input.text)};
+  if (input.key !== undefined && input.key !== null) {
+    if (kind !== 'done') throw httpError(400, 'la clave es solo para los hechos (done)');
+    const k = keyOf(input.key);
+    if (k) fields.key = k;
+  }
+  if (input.pinned !== undefined) {
+    if (kind !== 'done') throw httpError(400, 'solo se fijan los hechos y las ejecuciones');
+    fields.pinned = input.pinned === true;
+  }
+  const entries = load(project, automation, true);
+  const now = Date.now();
+  const same = kind === 'done' && fields.key ? entries.find((e) => e.kind === 'done' && e.key && sameKey(e.key, fields.key!)) : undefined;
+  if (same) {
+    Object.assign(same, fields, {by, updated: now}, run ? {run} : {});
+    if (!same.pinned) delete same.pinned;
+    save(project, automation, entries);
+    return {entry: same, existed: true};
+  }
+  if (entries.length >= MAX_ENTRIES) throw httpError(409, `la memoria está llena (${MAX_ENTRIES} entradas): borra o resume algunas`);
+  const entry: MemoryEntry = {id: newId(), kind, ...fields, text: fields.text!, by, ...(run ? {run} : {}), created: now, updated: now};
+  if (!entry.pinned) delete entry.pinned;
+  entries.push(entry);
   save(project, automation, entries);
-  return {entry, existed};
+  return {entry, existed: false};
 }
 
+const found = (entries: MemoryEntry[], id: string) => {
+  const e = entries.find((x) => x.id === id);
+  if (!e) throw httpError(404, 'esa entrada de la memoria no existe');
+  return e;
+};
+
+// text, key ('' clears it), pinned, closed (a pending: true resolves it, false opens it again) and kind (not to or from run).
 export function edit(project: string, automation: string, id: string, input: MemoryInput, by: MemoryEntry['by']): MemoryEntry {
-  const {entries, entry} = rules.edit(load(project, automation, true), id, input, by);
+  const entries = load(project, automation, true);
+  const e = found(entries, id);
+  const kind = input.kind === undefined ? e.kind : e.kind === 'run' ? (input.kind === 'run' ? 'run' : writable('run')) : writable(input.kind);
+  if (input.text !== undefined) e.text = text(input.text);
+  if (kind !== 'done') delete e.key;
+  if (input.key !== undefined && input.key !== null) {
+    if (kind !== 'done') throw httpError(400, 'la clave es solo para los hechos (done)');
+    const k = keyOf(input.key);
+    if (k && entries.some((x) => x !== e && x.kind === 'done' && x.key && sameKey(x.key, k))) throw httpError(409, `ya hay un hecho con la clave «${k}»`);
+    if (k) e.key = k;
+    else delete e.key;
+  }
+  if (input.pinned !== undefined) {
+    if (kind !== 'done' && kind !== 'run') throw httpError(400, 'solo se fijan los hechos y las ejecuciones');
+    if (input.pinned === true) e.pinned = true;
+    else delete e.pinned;
+  } else if (kind !== 'done' && kind !== 'run') delete e.pinned;
+  if (input.closed !== undefined) {
+    if (kind !== 'pending') throw httpError(400, 'solo se resuelven los pendientes');
+    if (input.closed === true) e.closed = e.closed ?? Date.now();
+    else delete e.closed;
+  } else if (kind !== 'pending') delete e.closed;
+  e.kind = kind;
+  e.by = by;
+  e.updated = Date.now();
   save(project, automation, entries);
-  return entry;
+  return e;
 }
 
-export const remove = (project: string, automation: string, id: string) => save(project, automation, rules.remove(load(project, automation, true), id));
+export function remove(project: string, automation: string, id: string) {
+  const entries = load(project, automation, true);
+  found(entries, id);
+  save(project, automation, entries.filter((e) => e.id !== id));
+}
 
 export const clear = (project: string, automation: string) => save(project, automation, []);
 
 // The studio's summary of a run, when it ends. The oldest unpinned ones go past KEEP_RUNS.
-export const logRun = (project: string, automation: string, run: string, summary: string) => save(project, automation, rules.logRun(load(project, automation, true), run, summary));
+export function logRun(project: string, automation: string, run: string, summary: string) {
+  const entries = load(project, automation, true);
+  const now = Date.now();
+  entries.push({id: newId(), kind: 'run', text: summary.slice(0, MAX_TEXT), by: 'studio', run, created: now, updated: now});
+  const runs = entries.filter((e) => e.kind === 'run' && !e.pinned).sort((a, b) => a.created - b.created);
+  const drop = new Set(runs.slice(0, Math.max(0, runs.length - KEEP_RUNS)).map((e) => e.id));
+  save(project, automation, entries.filter((e) => !drop.has(e.id)));
+}

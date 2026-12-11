@@ -1,6 +1,5 @@
 // Reel Studio: local UI over the workspace's projects and their videos (server/workspace.ts). One port serves the API, the reels' media, a websocket that
-// announces file changes, and the React app (through Vite in middleware mode). As the motor (server/motor.ts) there is
-// no React app and no Vite: the API, the agents and the sync, for the web.
+// announces file changes, and the React app (through Vite in middleware mode).
 // Runs as TypeScript directly (Node's type stripping): node server/index.ts.
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import express, {type NextFunction, type Request, type Response} from 'express';
 import {WebSocketServer} from 'ws';
-import type {ViteDevServer} from 'vite';
+import {createServer as createVite} from 'vite';
 import {ROOT, VIDEOS, listSlugs, summary, detail, carouselDetail, writeFile, validSlug, title, httpError, setStyle} from './reels.ts';
 import * as carousel from './carousel.ts';
 import * as chat from './chat.ts';
@@ -16,10 +15,10 @@ import * as settings from './settings.ts';
 import * as skills from './skills.ts';
 import * as config from './config.ts';
 import * as voice from './voice.ts';
-import {installing, startPublication} from './create.ts';
+import {create, createCarousel, installing} from './create.ts';
 import {AGENTS, agentUsage, currentAgent, openFiles, setAgent} from './agent.ts';
 import * as beats from './beats.ts';
-import {listStyles, isStyleFile} from './styles.ts';
+import {carouselStyle, listStyles, isStyleFile} from './styles.ts';
 import {listFormats, isFormatFile} from './formats.ts';
 import * as footage from './footage.ts';
 import {loadShellPath, reveal} from './platform.ts';
@@ -41,18 +40,12 @@ import * as db from './db.ts';
 import * as uploads from './uploads.ts';
 import * as publish from './publish.ts';
 import {coalescer, watchTree, type TreeWatcher, type TreeWatchOptions} from './tree-watch.ts';
-import {MOTOR, MOTOR_TIMING, every} from './motor.ts';
-import * as motorJobs from './motor-jobs.ts';
-import * as gate from './gate.ts';
-import * as library from './library-report.ts';
-import {removeReel} from './remove-reel.ts';
-import * as edits from './reel-edits.ts';
 import type {Agent, IdeasBoard, ServerEvent} from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT ?? 4000);
 // Listens on the local network (Cristian opens it from another Mac on his own network).
-// HOST=127.0.0.1 keeps it to this machine, and so does the motor unless HOST says otherwise: it has no UI to open.
-const HOST = process.env.HOST ?? (MOTOR ? '127.0.0.1' : '0.0.0.0');
+// HOST=127.0.0.1 keeps it to this machine.
+const HOST = process.env.HOST ?? '0.0.0.0';
 
 const app = express();
 const server = http.createServer(app);
@@ -167,27 +160,36 @@ const carouselOnly = (req: Req, res: Response, next: NextFunction) => {
   if (!validSlug(req.params.slug) || !listSlugs().includes(req.params.slug) || !carousel.isCarousel(req.params.slug)) return res.status(404).json({error: 'carrusel no encontrado'});
   next();
 };
+const changedCarousel = (slug: string, line: string) => {
+  chat.note(slug, line);
+  send({type: 'changed', slug});
+};
+const slideList = (ids: {id: string; title: string}[]) => ids.map((s, i) => `${i + 1}. ${s.id}${s.title ? ` («${s.title}»)` : ''}`).join(', ');
 app.get('/api/carousels/:slug', carouselOnly, handle((req) => carouselDetail(req.params.slug)));
-const changedCarousel = (slug: string) => send({type: 'changed', slug});
 app.put('/api/carousels/:slug/order', carouselOnly, handle((req) => {
-  edits.reorderSlides(req.params.slug, req.body?.order);
-  changedCarousel(req.params.slug);
+  const slides = carousel.reorder(req.params.slug, req.body?.order);
+  changedCarousel(req.params.slug, `Reordenaste las láminas del borrador: ${slideList(slides)}.`);
   return carouselDetail(req.params.slug);
 }));
 app.post('/api/carousels/:slug/slides', carouselOnly, handle((req) => {
-  const id = edits.addSlide(req.params.slug, req.body ?? {});
-  changedCarousel(req.params.slug);
+  const dup = typeof req.body?.duplicate === 'string';
+  const {id, slides} = carousel.addSlide(req.params.slug, req.body ?? {});
+  const n = slides.findIndex((s) => s.id === id) + 1;
+  changedCarousel(req.params.slug, dup ? `Duplicaste la lámina «${req.body.duplicate}» como «${id}» (ahora la ${n}).` : `Añadiste la lámina «${id}» en la posición ${n}, con un dibujo provisional (src/slides/${id}.tsx).`);
   return {id, carousel: carouselDetail(req.params.slug)};
 }));
 app.delete('/api/carousels/:slug/slides/:id', carouselOnly, handle((req) => {
-  edits.removeSlide(req.params.slug, req.params.id);
-  changedCarousel(req.params.slug);
+  carousel.removeSlide(req.params.slug, req.params.id);
+  changedCarousel(req.params.slug, `Quitaste la lámina «${req.params.id}» del borrador (su archivo src/slides/${req.params.id}.tsx sigue ahí).`);
   return carouselDetail(req.params.slug);
 }));
 // Renderizar: the next version from the draft as it is, without the agent (./render.sh).
 app.post('/api/carousels/:slug/render', carouselOnly, handle((req) => {
   const {slug} = req.params;
-  edits.renderCarousel(slug, req.body?.note, () => send({type: 'changed', slug}));
+  carousel.render(slug, typeof req.body?.note === 'string' ? req.body.note : 'desde Reel Studio', (r) => {
+    chat.note(slug, r.ok ? `Renderizaste el borrador como la versión ${r.version} (out/${r.version}/).` : `Falló el render del carrusel:\n${r.error}`, !r.ok);
+    send({type: 'changed', slug});
+  });
   send({type: 'changed', slug});
 }));
 // Exportar: a version's images, numbered in its order, with the caption and the credits, as a zip.
@@ -237,14 +239,18 @@ app.put('/api/reels/:slug/file', reel, handle((req) => {
 // The video's visual style (style.txt). The agent sees it in the [UI: …] line of the next message; the
 // transcript gets a line so the change shows in the conversation.
 app.put('/api/reels/:slug/style', reel, handle((req) => {
-  const s = edits.changeStyle(req.params.slug, req.body?.style);
+  if (carousel.isCarousel(req.params.slug) && !carouselStyle(String(req.body?.style ?? ''))) throw httpError(400, 'ese estilo no tiene versión para carruseles');
+  const s = setStyle(req.params.slug, req.body?.style);
+  chat.note(req.params.slug, `Estilo cambiado a «${s.name}».`);
   send({type: 'changed', slug: req.params.slug});
   return s;
 }));
 
 // The voice that narrates this video: its own (voice.json) or, with voice null, the one in Ajustes.
 app.put('/api/reels/:slug/voice', reel, handle((req) => {
-  const v = edits.changeVoice(req.params.slug, req.body);
+  const {voiceId, voiceName} = req.body ?? {};
+  const v = config.setVideoVoice(req.params.slug, typeof voiceId === 'string' && voiceId ? {voiceId, voiceName: String(voiceName ?? voiceId)} : null);
+  chat.note(req.params.slug, v?.own ? `Voz cambiada a «${v.name}» solo para este video.` : `Este video vuelve a usar la voz de Ajustes${v ? ` («${v.name}»)` : ''}.`);
   send({type: 'changed', slug: req.params.slug});
   return v;
 }));
@@ -291,27 +297,72 @@ app.post('/api/reels/:slug/reveal-thumbnail', reel, handle((req) => {
 // Structure tags for the script, suggested by the agent (the UI saves them to audio/beats.json).
 app.post('/api/reels/:slug/beats/suggest', reel, handle((req) => beats.suggest(req.body?.text)));
 
-// New reel or carousel from its first message (server/create.ts): named by the agent, copied from its style's template,
-// and the message goes straight to its own agent, on the model and effort chosen there. npm install keeps running in
-// the background.
-const installed = (s: string, ok: boolean, log: string) => {
-  send({type: 'changed', slug: s});
-  if (!ok) chat.note(s, `npm install falló en videos/${s}${log ? `\n${log.trim().split('\n').slice(-5).join('\n')}` : ''}`, true);
-};
+// New reel from its first message (server/create.ts): named by the agent, copied from its style's template, and the
+// message goes straight to the reel's own agent, on the model and effort chosen there. Its first turn only gives its
+// read of the idea and asks whether to start (FIRST_TURN). npm install keeps running in the background.
+const FIRST_TURN =
+  'Antes de nada: en este primer turno NO investigues, no busques en internet, no leas skills ni archivos, no transcribas nada, no escribas ni cambies archivos y no uses ninguna herramienta. ' +
+  'Responde solo con un párrafo breve, de tres o cuatro frases, con tu análisis de la idea (qué promete, a quién le sirve, qué ángulo ves y qué le falta) y termina con esta pregunta, tal cual y en su propia línea: ¿Empiezo la investigación para la creación? ' +
+  'Cuando responda que sí, arranca el proceso completo (skill reel-studio). Si te corrige o añade algo, ajusta el párrafo y vuelve a preguntar: no empieces hasta su sí.';
+// Started from a card (Usar una idea guardada, Idear para tu audiencia): no idea yet, so the first turn proposes three.
+const FIRST_PICK =
+  'Antes de nada: en este primer turno solo puedes leer, sin cambiar nada: el tablero de ideas (tools/ideas.py show), el perfil de audiencia (config/audience.json) y los títulos de los videos que ya hizo (videos/*/title.txt). No busques en internet, no escribas ni cambies archivos. ' +
+  'Responde con una o dos frases de análisis y luego 3 propuestas numeradas, la que recomiendas primero. Cada una: un título corto en negrita, de qué va el video en una frase, a quién le pega (el problema o deseo de su perfil y el nivel de conciencia al que le habla) y el gancho de apertura entre comillas. ' +
+  'Termina con esta pregunta, tal cual y en su propia línea: ¿Con cuál empezamos? ' +
+  'Cuando elija una (o la corrija o combine), actualiza title.txt con ese tema y arranca el proceso completo (skill reel-studio): investigación, guion y video. Si ninguna le convence, propone otras 3 distintas y vuelve a preguntar.';
+// A new carousel: the same start as a video, its own first turn.
+const CAROUSEL_FIRST_TURN =
+  'Antes de nada: en este primer turno NO investigues, no busques en internet, no leas skills ni archivos, no escribas ni cambies archivos y no uses ninguna herramienta. ' +
+  'Responde solo con un párrafo breve, de tres o cuatro frases, con tu análisis de la idea como carrusel de Instagram (qué promete la portada, a quién le sirve, qué ángulo ves, cuántas láminas más o menos y qué le falta) y termina con esta pregunta, tal cual y en su propia línea: ¿Empiezo a crear el carrusel? ' +
+  'Cuando responda que sí, arranca el proceso completo (skill carousel). Si te corrige o añade algo, ajusta el párrafo y vuelve a preguntar: no empieces hasta su sí.';
+const CAROUSEL_FIRST_PICK =
+  'Antes de nada: en este primer turno solo puedes leer, sin cambiar nada: el tablero de ideas (tools/ideas.py show), el perfil de audiencia (config/audience.json), los títulos de lo que ya hizo (videos/*/title.txt) y, si partes de un video, su guion. No busques en internet, no escribas ni cambies archivos. ' +
+  'Responde con una o dos frases de análisis y luego 3 propuestas de carrusel numeradas, la que recomiendas primero. Cada una: un título corto en negrita, de qué va en una frase, a quién le pega y el texto de la portada entre comillas, con cuántas láminas. ' +
+  'Termina con esta pregunta, tal cual y en su propia línea: ¿Con cuál empezamos? ' +
+  'Cuando elija una (o la corrija o combine), actualiza title.txt con ese tema y arranca el proceso completo (skill carousel). Si ninguna le convence, propone otras 3 distintas y vuelve a preguntar.';
+async function newCarousel(body: Record<string, unknown>) {
+  const {text, brief, context, style: styleId, from, model, effort} = body;
+  const {slug, title: name, style} = await createCarousel(text, styleId, from, (s, ok, log) => {
+    send({type: 'changed', slug: s});
+    if (!ok) chat.note(s, `npm install falló en videos/${s}${log ? `\n${log.trim().split('\n').slice(-5).join('\n')}` : ''}`, true);
+  });
+  chat.startWith(slug, {model, effort});
+  const source = typeof from === 'string' && from ? ` Parte del video «${title(from) ?? from}» (videos/${from}/: su guion en audio/vo.txt, su caption en caption.md; queda en from.txt): úsalo como insumo, sin cambiar ese video.` : '';
+  chat.send(slug, {
+    text: text as string,
+    context: {...((context as object) ?? {}), page: 'carousel', slug},
+    note: `[Carrusel nuevo: acabo de crear videos/${slug}/ desde carousel-template/ (kind.txt = carousel) a partir de este mensaje, con el título «${name}» (en title.txt) y el estilo «${style.name}» (styles/${style.id}/style.json, en style.txt), en 4:5 (1080×1350).${source} npm install corre en segundo plano: no renderices hasta que exista node_modules/.bin/remotion.]\n\n${typeof brief === 'string' && brief.trim() ? `[${CAROUSEL_FIRST_PICK}]\n\n[Lo que pidió al empezar (él solo ve su mensaje): ${brief.trim().slice(0, 4000)}]` : `[${CAROUSEL_FIRST_TURN}]`}`,
+  });
+  return {slug, title: name, kind: 'carousel' as const};
+}
 app.post('/api/reels', handle(async (req) => {
-  const {model, effort} = req.body ?? {};
-  const made = await startPublication(req.body ?? {}, installed);
-  chat.startWith(made.slug, {model, effort});
-  chat.send(made.slug, made.input);
-  return {slug: made.slug, title: made.title, ...(made.kind === 'carousel' ? {kind: 'carousel' as const} : {})};
+  if (req.body?.kind === 'carousel') return newCarousel(req.body);
+  const {text, brief, context, style: styleId, videoFormat, clips, model, effort} = req.body ?? {};
+  const {slug, title, style, kind, uploaded} = await create(text, styleId, videoFormat, clips, (s, ok, log) => {
+    send({type: 'changed', slug: s});
+    if (!ok) chat.note(s, `npm install falló en videos/${s}${log ? `\n${log.trim().split('\n').slice(-5).join('\n')}` : ''}`, true);
+  });
+  chat.startWith(slug, {model, effort});
+  chat.send(slug, {
+    text,
+    context: {...(context ?? {}), page: 'reel', slug},
+    note: `[Video nuevo: acabo de crear videos/${slug}/ desde ${style.template}/ a partir de este mensaje, con el título «${title}» (en title.txt), el estilo «${style.name}» (styles/${style.id}/style.json, en style.txt)${style.ready ? '' : style.skill ? `; su skill: ${style.skill}, sobre la plantilla ${style.template}/` : `, que aún no tiene skill ni plantilla propias: su aspecto sale de su style.json, sobre la plantilla ${style.template}/`}${kind ? ` y el formato «${kind.name}» (formats/${kind.id}/format.json, en format.txt${kind.skill ? `; su skill: ${kind.skill}` : ''})` : ''}.${uploaded.length ? ` Subió su grabación: ${uploaded.map((n) => `footage/${n}`).join(', ')}.` : ''} npm install corre en segundo plano: no renderices ni hagas stills hasta que exista node_modules/.bin/remotion.]\n\n${typeof brief === 'string' && brief.trim() ? `[${FIRST_PICK}]\n\n[Lo que pidió al empezar (él solo ve su mensaje): ${brief.trim().slice(0, 4000)}]` : `[${FIRST_TURN}]`}`,
+  });
+  return {slug, title};
 }));
 
 // Delete a video for good: its folder (renders, script, voice, images, his recording) and its conversations. Its
 // reel in Mi cuenta stays, without the link to it (the index works that out again). Not while something is writing
 // into the folder.
 app.delete('/api/reels/:slug', reel, handle((req) => {
-  removeReel(req.params.slug);
-  send({type: 'changed', slug: req.params.slug});
+  const {slug} = req.params;
+  if (chat.running(slug)) throw httpError(409, 'El agente está trabajando en este video: detenlo antes de borrarlo.');
+  if (installing(slug)) throw httpError(409, 'Aún se están instalando sus dependencias: inténtalo en un momento.');
+  if (carousel.rendering(slug)) throw httpError(409, 'Se está renderizando una versión: inténtalo cuando termine.');
+  fs.rmSync(path.join(VIDEOS, slug), {recursive: true, force: true, maxRetries: 3});
+  chat.remove(slug);
+  db.sync(true);
+  send({type: 'changed', slug});
 }));
 
 // Agent conversations (server/chat.ts): one per reel, plus the general one used from the library (key _general).
@@ -734,7 +785,7 @@ app.get(
     openFiles: openFiles(),
     watchers: Object.fromEntries(Object.entries(watches).map(([k, w]) => [k, {dir: w.dir, mode: w.mode, state: w.state, watches: w.watches}])),
     // The live preview's (Vite): the open project's videos' src, and how many folders outside the app it watches.
-    preview: vite ? {src: served?.src ?? null, folders: Object.keys(vite.watcher.getWatched()).filter((d) => !d.startsWith(STUDIO)).length, allow: vite.config.server.fs.allow} : null,
+    preview: {src: served?.src ?? null, folders: Object.keys(vite.watcher.getWatched()).filter((d) => !d.startsWith(STUDIO)).length, allow: vite.config.server.fs.allow},
   })),
 );
 
@@ -778,9 +829,7 @@ const watchConfig = () => (
 watchConfig();
 
 const STUDIO = path.resolve(import.meta.dirname, '..');
-const vite: ViteDevServer | null = MOTOR
-  ? null
-  : await (await import('vite')).createServer({
+const vite = await createVite({
   root: STUDIO,
   // Installed, the app's folder may not be writable (opened from the .dmg, or /Applications without rights):
   // Vite's cache goes to the app's settings folder, and its config is loaded in memory ('runner'), not
@@ -794,7 +843,6 @@ const vite: ViteDevServer | null = MOTOR
 // The previous one's are let go: watches of every project ever opened would pile up.
 let served: {root: string; pushed: boolean; src: string} | null = null;
 function serveWorkspace() {
-  if (!vite) return;
   const allow = vite.config.server.fs.allow;
   // Another project in the same workspace keeps the workspace's permission, still ours to take back later.
   const kept = !!served?.pushed && served.root === ROOT;
@@ -815,13 +863,7 @@ serveWorkspace();
 // An /api route that doesn't exist is a mistake (a typo, the wrong method, a route from an older version): it answers
 // 404 in JSON, like the others, instead of falling through to the app's page, which an agent's curl reads as success.
 app.use('/api', (req: Req, res: Response) => void res.status(404).json({error: `no existe la ruta ${req.method} ${req.originalUrl.split('?')[0]}`}));
-if (vite) app.use(vite.middlewares);
-// The motor has no pages: its address answers what it is, for the desktop app and anyone checking on it.
-else
-  app.use((req: Req, res: Response) => {
-    if (req.method === 'GET' && req.path === '/') return void res.json({motor: true, workspace: workspace.ROOT || null, cloud: cloud.session()});
-    res.status(404).json({error: 'el motor no tiene interfaz: abre Reel Studio en la web'});
-  });
+app.use(vite.middlewares);
 
 // A new workspace (welcome page or Ajustes): stop the agents and Inspiración's work in the old one, watch the
 // new one and tell every open page to reload.
@@ -846,16 +888,7 @@ cloud.onCloudChange(() => {
   syncQueue.refreshWatchers();
   syncQueue.pump();
 });
-// A video an agent is working on, or being rendered (its .raw.mp4 is still there, or a carousel's version is being made):
-// what's half-written doesn't leave.
-const rendering = (dir: string, slug: string) => {
-  try {
-    return fs.readdirSync(path.join(dir, 'videos', slug, 'out')).some((n) => /\.raw\.mp4$/i.test(n)) || carousel.rendering(slug);
-  } catch {
-    return false;
-  }
-};
-syncQueue.configure({send, videoBusy: (dir, slug) => chat.workingVideos(dir).has(slug) || rendering(dir, slug)});
+syncQueue.configure({send, videoBusy: (dir, slug) => chat.workingVideos(dir).has(slug)});
 // A video's job waits for its agent to stop writing.
 chat.onTurnEnd(() => syncQueue.pump());
 
@@ -889,27 +922,14 @@ for (const a of AGENTS)
     console.log(s.installed ? `${s.label} ${s.version ?? ''} → ${s.path}${s.loggedIn ? '' : ' (sin sesión)'}${used}` : `${used ? '⚠ ' : ''}${s.error}${used}`);
   });
 
-// A job's container calls this API only through its gate (server/gate.ts), on its project alone.
-gate.useApp(app);
 // The agents' tools call this server (tools/social.py): they inherit its address.
 process.env.REEL_STUDIO_URL = `http://${HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST}:${PORT}`;
-if (MOTOR) syncQueue.timing.groupWait = MOTOR_TIMING.groupWait;
 server.listen(PORT, HOST, () => {
-  console.log(MOTOR ? `Reel Studio (motor${workspace.CENTRAL ? ' central' : ''}, sin interfaz) → http://${HOST}:${PORT}` : `Reel Studio → http://localhost:${PORT}`);
-  // The central motor runs only jobs (each with its owner's keys): the account queues the schedules and automatic audits
-  // of the projects it serves when they're due (motor-jobs.ts startSchedule).
-  if (!workspace.CENTRAL) automations.startScheduler(() => send({type: 'automations'}));
-  if (!workspace.CENTRAL) factAudit.startScanner();
+  console.log(`Reel Studio → http://localhost:${PORT}`);
+  automations.startScheduler(() => send({type: 'automations'}));
+  factAudit.startScanner();
   cloud.startPing();
-  cloud.startHeartbeat(MOTOR, async () => ({agents: await chat.automationAgents()}));
-  // What the web asks this computer to do (shared/docs/jobs.ts): with or without its window.
-  motorJobs.startJobs();
   syncQueue.startSync();
-  if (MOTOR) syncQueue.startPull(MOTOR_TIMING.pullEvery);
-  // The web creates projects and changes keys in the account; the motor brings them here.
-  if (MOTOR) every(MOTOR_TIMING.accountEvery, async () => (await syncQueue.adoptWebProjects(), await cloud.followAccountKeys()));
-  // The Biblioteca on the web: each linked project's videos as this computer sees them, with or without its window.
-  every(library.LIBRARY_REPORT.every, library.reportLibraries);
   if (HOST === '0.0.0.0') {
     const ips = Object.values(os.networkInterfaces())
       .flat()

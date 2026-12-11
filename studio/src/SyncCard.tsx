@@ -1,7 +1,7 @@
 // Ajustes → Cuenta: which of this project's data goes to the account, and how that's going. The groups follow the
 // allow-list in the cloud's docs/studio-cloud.md; the work itself is server/sync-queue.ts.
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {AlertTriangle, CalendarClock, Clapperboard, KeyRound, Lightbulb, Loader2, MessagesSquare, Newspaper, Palette, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sparkles, Telescope, Video, X, type LucideIcon} from 'lucide-react';
+import {AlertTriangle, CalendarClock, Clapperboard, Film, KeyRound, Lightbulb, Loader2, MessagesSquare, Newspaper, Palette, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sparkles, Video, X, type LucideIcon} from 'lucide-react';
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
 import {Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle} from '@/components/ui/card';
@@ -16,19 +16,19 @@ import {useProjects} from './ProjectPicker';
 type Group = {id: string; icon: LucideIcon; title: string; text: string};
 
 const SYNCED: (Group & {id: SyncGroupId})[] = [
-  {id: 'videos', icon: Clapperboard, title: 'Videos', text: 'Guion, código, voz, imágenes y cada render (los MP4 y la portada).'},
+  {id: 'videos', icon: Clapperboard, title: 'Insumos de videos', text: 'Guion, código, voz e imágenes de cada uno.'},
   {id: 'ideas', icon: Lightbulb, title: 'Ideas', text: 'Tu tablero de ideas de contenido.'},
   {id: 'settings', icon: SlidersHorizontal, title: 'Perfil y ajustes', text: 'Voz, perfil de audiencia y salida de los videos.'},
   {id: 'sources', icon: Newspaper, title: 'Fuentes', text: 'Tus fuentes y lo que se extrajo de ellas.'},
   {id: 'reels', icon: Sparkles, title: 'Reels analizados', text: 'Mi cuenta e Inspiración: traerlos otra vez gasta saldo.'},
-  {id: 'research', icon: Telescope, title: 'Investigaciones', text: 'Lo que encontró cada una y su análisis.'},
-  {id: 'automations', icon: CalendarClock, title: 'Automatizaciones', text: 'Qué corre, cuándo y lo que recuerdan; no su historial.'},
+  {id: 'automations', icon: CalendarClock, title: 'Automatizaciones', text: 'Qué corre y cuándo; no su historial.'},
   {id: 'audit', icon: ShieldCheck, title: 'Auditoría', text: 'Lo que se verificó de cada video.'},
   {id: 'styles', icon: Palette, title: 'Estilos y formatos', text: 'Los tuyos, compartidos entre proyectos.'},
 ];
 
 const LOCAL_ONLY: Group[] = [
   {id: 'chats', icon: MessagesSquare, title: 'Conversaciones', text: 'Tus chats con los agentes.'},
+  {id: 'renders', icon: Film, title: 'Videos renderizados', text: 'Los MP4 finales de cada video.'},
   {id: 'footage', icon: Video, title: 'Grabaciones', text: 'El material que grabaste para tus videos.'},
 ];
 

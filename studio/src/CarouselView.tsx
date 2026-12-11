@@ -5,8 +5,7 @@
 // message, like a video's frame comments. Below: progress, the fact audit by slide, the style, and the caption, credits
 // and comment automation.
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {AlertTriangle, ChevronLeft, ChevronRight, Copy, Download, Eye, FolderOpen, GalleryHorizontalEnd, ImageOff, Loader2, MessageSquarePlus, MoveLeft, MoveRight, Palette, Plus, RefreshCw, Trash2, X} from 'lucide-react';
-import {Alert, AlertDescription, AlertTitle} from '@/components/ui/alert';
+import {ChevronLeft, ChevronRight, Copy, Download, Eye, FolderOpen, GalleryHorizontalEnd, ImageOff, Loader2, MessageSquarePlus, MoveLeft, MoveRight, Palette, Plus, RefreshCw, Trash2, X} from 'lucide-react';
 import {Badge} from '@/components/ui/badge';
 import {Button} from '@/components/ui/button';
 import {Card, CardContent} from '@/components/ui/card';
@@ -16,7 +15,7 @@ import {Tabs, TabsContent, TabsList, TabsTrigger} from '@/components/ui/tabs';
 import {Textarea} from '@/components/ui/textarea';
 import {cn} from '@/lib/utils';
 import DetailSkeleton from '@/components/common/DetailSkeleton';
-import {ON_WEB, api, chatApi, fmtAgo, useLive, type CarouselDetail, type Comment} from './api';
+import {api, chatApi, fmtAgo, useLive, type CarouselDetail, type Comment} from './api';
 import {ReelProgress} from './ReelProgress';
 import {ReelAudit} from './Audit';
 import {AutomationTab, CaptionTab, TextFileTab} from './ReelView';
@@ -181,11 +180,9 @@ function Slides({carousel: c, comments, onComment, onChanged}: {carousel: Carous
                 >
                   {busy === 'export' ? <Loader2 className="animate-spin" /> : <Download />} Exportar {exportName}
                 </Button>
-                {!ON_WEB && (
-                  <Button variant="outline" size="icon" aria-label={`Mostrar ${exportName} en su carpeta`} title={`Mostrar ${exportName} en su carpeta`} onClick={() => run('reveal', () => api.revealCarouselVersion(c.slug, exportName).then(() => {}))}>
-                    <FolderOpen />
-                  </Button>
-                )}
+                <Button variant="outline" size="icon" aria-label={`Mostrar ${exportName} en su carpeta`} title={`Mostrar ${exportName} en su carpeta`} onClick={() => run('reveal', () => api.revealCarouselVersion(c.slug, exportName).then(() => {}))}>
+                  <FolderOpen />
+                </Button>
               </>
             )}
             <PublishButton slug={c.slug} kind="carousel" version={exportName ?? null} slides={c.versions.find((v) => v.name === exportName)?.slides.length} data={pubs.data} posted={null} onDone={pubs.load} />
@@ -200,15 +197,6 @@ function Slides({carousel: c, comments, onComment, onChanged}: {carousel: Carous
           </p>
         )}
         {actionErr && <p role="alert" className="text-sm text-destructive">{actionErr}</p>}
-        {c.renderError && !c.rendering && (
-          <Alert variant="destructive">
-            <AlertTriangle />
-            <AlertTitle>Falló el último render</AlertTitle>
-            <AlertDescription>
-              <pre className="max-h-40 overflow-auto font-mono text-xs whitespace-pre-wrap">{c.renderError}</pre>
-            </AlertDescription>
-          </Alert>
-        )}
 
         {shown.length === 0 ? (
           <div className="grid place-items-center gap-2 rounded-lg border border-dashed px-6 py-16 text-center">
@@ -288,7 +276,7 @@ function Slides({carousel: c, comments, onComment, onChanged}: {carousel: Carous
                   </Button>
                 </div>
               )}
-              {slide && !ON_WEB && <SlideComment key={`${sel}/${slide.id}`} slug={c.slug} slide={slide} n={i + 1} draft={draft} onComment={onComment} />}
+              {slide && <SlideComment key={`${sel}/${slide.id}`} slug={c.slug} slide={slide} n={i + 1} draft={draft} onComment={onComment} />}
               {comments.length > 0 && (
                 <p className="text-xs text-muted-foreground">
                   {comments.length} {comments.length === 1 ? 'comentario espera' : 'comentarios esperan'} tu próximo mensaje en el panel del agente.
@@ -654,15 +642,7 @@ function CarouselTexts({carousel: c}: {carousel: CarouselDetail}) {
 
 // A file from the server, saved by the browser; its error (a version that's gone, an image of the wrong size) is
 // thrown to be shown instead of being saved as the file.
-// On the web the zip is made in the account and the browser fetches it from storage (link: where it is).
 async function download(url: string, name: string) {
-  if (ON_WEB) {
-    const r = await fetch(`${url}&link=1`);
-    const body = (await r.json().catch(() => null)) as {url?: string; error?: string} | null;
-    if (!r.ok || !body?.url) throw new Error(body?.error ?? `no se pudo exportar (${r.status})`);
-    location.href = body.url;
-    return;
-  }
   const r = await fetch(url);
   if (!r.ok) throw new Error(((await r.json().catch(() => null)) as {error?: string} | null)?.error ?? `no se pudo exportar (${r.status})`);
   const href = URL.createObjectURL(await r.blob());
