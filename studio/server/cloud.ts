@@ -5,21 +5,15 @@
 // credentials. Each project uses one of those accounts: once registered in the account (its .reel-studio/cloud.json,
 // see below) the account decides which; config/instagram.json is what's used without a network, and by default it's
 // the one with Mi cuenta's handle.
-//
-// The central motor (CENTRAL, the cloud's docs/motor-central.md §2) logs in with no one's session: it calls with the
-// motor credential in its configuration (workspace.ts MOTOR_TOKEN), which reaches the projects it serves whoever owns
-// them, and it is the central device. It never registers projects, follows an account or keeps anyone's keys.
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {CENTRAL, CONFIG, CONFIG_DIR, MOTOR_TOKEN, PROJECT_DIR, listProjects, projectDir, setProjectCloudReader} from './workspace.ts';
+import {CONFIG, CONFIG_DIR, PROJECT_DIR, listProjects, projectDir, setProjectCloudReader} from './workspace.ts';
 import {readJson, writeJson} from './platform.ts';
 import {httpError} from './reels.ts';
 import {KEYS, getKey, setKey} from './settings.ts';
-import {CENTRAL_DEVICE, type ClaimedJob, type JobClass, type JobStatus} from '../shared/docs/jobs.ts';
-import type {JobCredential, UsageEvent} from './isolation.ts';
-import type {AutomationRun, CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, LibraryExtras, PublicationStatus, ReelPage, ReelSummary, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
+import type {CloudAccount, CloudKey, CloudKeyState, CloudKeys, CloudKeysMoved, CloudProjectMatch, CloudProjectState, CloudProjectView, CloudProjects, CloudReelInsights, CloudSession, CloudStatus, LocalCloudProject, PublicationStatus, SyncGroupId, SyncRemoteState} from '../shared/types.ts';
 
 // REEL_STUDIO_CLOUD_URL wins over it, to develop against a local copy of the cloud.
 const DEFAULT_URL = 'https://ai-reel-gen.socialsannin.com';
@@ -35,8 +29,7 @@ function save(s: Saved) {
   fs.chmodSync(FILE(), 0o600);
 }
 export const baseUrl = () => (process.env.REEL_STUDIO_CLOUD_URL || DEFAULT_URL).replace(/\/+$/, '');
-export const signedIn = () => CENTRAL || !!saved().token;
-const tokenNow = () => (CENTRAL ? MOTOR_TOKEN : saved().token);
+export const signedIn = () => !!saved().token;
 
 const listeners: (() => void)[] = [];
 // The session started or ended, or the cloud became reachable or stopped being so.
@@ -65,10 +58,10 @@ const SIGNED_OUT = 'inicia sesión con tu cuenta de Reel Studio en Ajustes → C
 // routeIsNew: a 404 that isn't the API's own JSON means a server of his from before this function existed.
 type Init = {method?: string; body?: unknown; auth?: boolean; timeout?: number; routeIsNew?: boolean};
 async function call<T>(p: string, {method, body, auth = true, timeout = 60_000, routeIsNew = false}: Init = {}): Promise<T> {
-  const token = tokenNow();
+  const token = saved().token;
   if (auth && !token) throw httpError(401, SIGNED_OUT);
   // A reply can arrive after he logged out or back in: it says nothing about the session he has now.
-  const current = () => auth && tokenNow() === token;
+  const current = () => auth && saved().token === token;
   let r: Response;
   try {
     r = await fetch(baseUrl() + p, {
@@ -83,8 +76,6 @@ async function call<T>(p: string, {method, body, auth = true, timeout = 60_000, 
   }
   const j = (await r.json().catch(() => null)) as {error?: string} | null;
   if (auth && r.status === 401) {
-    // The motor credential isn't forgotten: it's fixed in the configuration, and the account says why it refused it.
-    if (CENTRAL) throw httpError(401, 'la cuenta rechazó la credencial del motor central: revisa REEL_STUDIO_MOTOR_TOKEN o créala de nuevo');
     if (current()) forget();
     throw httpError(401, 'tu sesión de Reel Studio se cerró: vuelve a iniciarla en Ajustes → Cuenta');
   }
@@ -97,7 +88,6 @@ async function call<T>(p: string, {method, body, auth = true, timeout = 60_000, 
 /* ───── Session ───── */
 
 export function deviceId() {
-  if (CENTRAL) return CENTRAL_DEVICE;
   const s = saved();
   if (s.deviceId) return s.deviceId;
   const id = randomUUID();
@@ -160,7 +150,6 @@ async function fetchMe(timeout?: number) {
 // first one also registers projects, for sessions that started before projects lived in the account; after that
 // only those whose registration is still pending.
 export function startPing() {
-  if (CENTRAL) return; // no one's account to follow: the heartbeat says it's running
   const ping = (first: boolean) => {
     if (!signedIn()) return;
     void fetchMe(15_000).catch(() => null);
@@ -168,33 +157,6 @@ export function startPing() {
   };
   ping(true);
   setInterval(() => ping(false), PING_MS).unref();
-}
-
-// Tells the account this computer is running, every HEARTBEAT_MS while signed in (the panel's Equipos, and the web
-// knowing whether a motor can take work). headless: running as the motor, with no window. An account server from
-// before heartbeats answers 404: it stops asking until the studio restarts. extra: more of what this computer offers
-// (its agent CLIs and models, for the web's Automatizaciones); one that fails leaves it out of that beat.
-const HEARTBEAT_MS = 30_000;
-const APP_VERSION = readJson<{version?: string}>(path.resolve(import.meta.dirname, '..', 'package.json'))?.version ?? null;
-export function startHeartbeat(headless: boolean, extra?: () => Promise<Record<string, unknown>>) {
-  let timer: NodeJS.Timeout | undefined;
-  let old = false;
-  const beat = async () => {
-    if (old || !signedIn()) return;
-    try {
-      const more = extra ? await extra().catch(() => ({})) : {};
-      await call('/api/studio/heartbeat', {body: {version: APP_VERSION, headless, ...more}, timeout: 15_000, routeIsNew: true});
-    } catch (e) {
-      if ((e as {oldServer?: boolean}).oldServer) {
-        old = true;
-        clearInterval(timer);
-      }
-    }
-  };
-  void beat();
-  timer = setInterval(() => void beat(), HEARTBEAT_MS);
-  timer.unref();
-  onCloudChange(() => void beat()); // signed in just now: say so without waiting
 }
 
 // Takes the project's folder and not the open project: these run across awaits, and he may open another meanwhile.
@@ -311,10 +273,8 @@ function writeProjectLink(dir: string, l: ProjectLink) {
   writeJson(projectLinkFile(dir), {...keep, ...l}, 1);
 }
 
-// Only this server and this user: a project linked by someone else's session is left alone. The central motor's are
-// every user's: each one in that user's folder.
+// Only this server and this user: a project linked by someone else's session is left alone.
 function sameAccount(l: ProjectLink) {
-  if (CENTRAL) return l.server === baseUrl();
   const s = saved();
   return !!s.token && l.server === baseUrl() && l.userId === s.userId;
 }
@@ -428,17 +388,14 @@ async function runReconcile() {
   changed();
 }
 
-// After logging in and when the studio starts. One at a time: both can happen together. The central motor registers
-// nothing: its projects are the account's already.
+// After logging in and when the studio starts. One at a time: both can happen together.
 let reconciling: Promise<void> | null = null;
 export const reconcileProjects = () =>
-  CENTRAL
-    ? Promise.resolve()
-    : (reconciling ??= runReconcile()
-        .catch(() => {})
-        .finally(() => {
-          reconciling = null;
-        }));
+  (reconciling ??= runReconcile()
+    .catch(() => {})
+    .finally(() => {
+      reconciling = null;
+    }));
 
 export async function projects(): Promise<CloudProjects> {
   const all = locals();
@@ -636,75 +593,6 @@ export async function moveMissingKeys(direction: unknown): Promise<CloudKeysMove
   return {...(await keysStatus()), moved, failed};
 }
 
-// The motor: what the account has wins (he changes keys on the web). A key missing here or different comes down; one
-// only here stays (it may never have gone up). A version that failed its check isn't tried again until it changes.
-const keyTried = new Map<string, string>();
-export async function followAccountKeys() {
-  if (CENTRAL || !signedIn()) return [];
-  const st = await keysStatus();
-  if (st.error) return [];
-  const pulled: string[] = [];
-  for (const k of st.keys) {
-    if ((k.state !== 'cloud' && k.state !== 'different') || k.unreadable || keyTried.get(k.name) === k.updatedAt) continue;
-    try {
-      await pullKey(k.name);
-      keyTried.delete(k.name);
-      pulled.push(k.name);
-    } catch (e) {
-      keyTried.set(k.name, k.updatedAt ?? '');
-      console.warn(`[cuenta] no pude traer ${k.label}:`, (e as Error).message);
-    }
-  }
-  return pulled;
-}
-
-/* ───── The motor's jobs (docs/web-y-motor.md §6 in the cloud) ───── */
-
-// claim waits on the account for up to ~20 s when there's nothing to do.
-export const motorApi = {
-  // slots: the central motor's free slots by class (the account hands it a job only of a class with one free).
-  claim: (slots?: Record<JobClass, number>) => call<{job: ClaimedJob | null}>('/api/motor/jobs/claim', {body: slots ? {slots} : {}, timeout: 45_000, routeIsNew: true}),
-  progress: (id: string, progress: {text: string; pct?: number; data?: unknown}) => call<{cancel: boolean}>(`/api/motor/jobs/${id}/progress`, {body: {progress}, timeout: 20_000, routeIsNew: true}),
-  finish: (id: string, status: Exclude<JobStatus, 'queued' | 'running'>, result: unknown) => call<{ok: true}>(`/api/motor/jobs/${id}/finish`, {body: {status, result}, timeout: 20_000, routeIsNew: true}),
-  // The central motor: the keys of the job's owner, while it has that job running (isolation.ts keeps them to the job).
-  // With them, the job's Claude credential as its owner's plan allows (an account from before it: none).
-  keys: (id: string) => call<{keys: Record<string, string>; credential?: JobCredential}>(`/api/motor/jobs/${id}/keys`, {timeout: 20_000, routeIsNew: true}),
-  // What a job used (the central motor's, when it ends): the account prices it and takes it from its owner's credits.
-  usage: (jobId: string, events: (UsageEvent & {key: string})[]) => call<{ok: true; recorded: number}>('/api/motor/usage', {body: {jobId, events}, timeout: 20_000, routeIsNew: true}),
-  // The central motor's minute (motor-jobs.ts startSchedule): the account queues every user's automations whose time
-  // came, and the automatic audits this motor found due (audits: the account's project id and each video's script hash).
-  schedule: (audits: {projectId: string; due: {slug: string; hash: string}[]}[]) => call<{queued: number}>('/api/motor/schedule', {body: {audits}, timeout: 30_000, routeIsNew: true}),
-};
-
-// The account's id of the project in that folder, if it's linked in this account.
-export const cloudIdOf = (dir: string) => activeLink(dir)?.cloudId ?? null;
-
-// The project here that is that one of the account (linked to it, in this account).
-export function localProjectOf(cloudId: string) {
-  return locals().find((p) => activeLink(p.dir)?.cloudId === cloudId)?.id ?? null;
-}
-
-// A run of an automation, for the web's Automatizaciones (its history lives on the computer that ran it). Each change
-// goes up a moment later, whole, as it is then in the file; one that can't go up waits for the next change.
-const runTimers = new Map<string, NodeJS.Timeout>();
-export const RUN_REPORT_MS = {wait: 1_000};
-export function reportRun(dir: string, runId: string, read: () => AutomationRun | null) {
-  if (!signedIn() || !activeLink(dir)) return;
-  clearTimeout(runTimers.get(runId));
-  runTimers.set(
-    runId,
-    setTimeout(() => {
-      runTimers.delete(runId);
-      const l = activeLink(dir);
-      const run = read();
-      if (!l || !run) return;
-      void call('/api/motor/automation-runs', {body: {projectId: l.cloudId, run}, timeout: 20_000, routeIsNew: true}).catch((e) => {
-        if (!(e as {offline?: boolean; oldServer?: boolean}).offline && !(e as {oldServer?: boolean}).oldServer) console.warn('[automatización] no pude avisar a tu cuenta:', (e as Error).message);
-      });
-    }, RUN_REPORT_MS.wait).unref(),
-  );
-}
-
 /* ───── Name ───── */
 
 // Trimmed, up to 120 characters; empty clears it.
@@ -769,8 +657,8 @@ const syncBase = (id: string) => `/api/studio/projects/${id}/sync`;
 const LONG = 120_000;
 export const syncApi = {
   state: (id: string) => call<SyncRemoteState>(`${syncBase(id)}/state`, {timeout: 20_000, routeIsNew: true}),
-  changes: (id: string, since: number, cursor: string | null, limit = 1000) =>
-    call<{rev: number; entries: SyncEntry[]; next: string | null}>(`${syncBase(id)}/changes?since=${since}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {timeout: LONG, routeIsNew: true}),
+  changes: (id: string, since: number, cursor: string | null) =>
+    call<{rev: number; entries: SyncEntry[]; next: string | null}>(`${syncBase(id)}/changes?since=${since}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {timeout: LONG, routeIsNew: true}),
   fetch: (id: string, paths: string[]) => call<{items: SyncFetched[]; omitted: string[]}>(`${syncBase(id)}/fetch`, {body: {paths}, timeout: LONG, routeIsNew: true}),
   prepare: (id: string, files: {path: string; sha256: string; size: number}[]) =>
     call<{uploads: SyncUpload[]; present: string[]; rejected: {path: string; error: string}[]}>(`${syncBase(id)}/prepare`, {body: {files}, timeout: LONG, routeIsNew: true}),
@@ -778,8 +666,7 @@ export const syncApi = {
   conflicts: (id: string) => call<{conflicts: Record<string, unknown>[]}>(`${syncBase(id)}/conflicts?status=open`, {timeout: 20_000, routeIsNew: true}),
   conflictContent: (id: string, conflict: string) => call<{content?: string; url?: string}>(`${syncBase(id)}/conflicts/${encodeURIComponent(conflict)}/content`, {timeout: 30_000, routeIsNew: true}),
   dismiss: (id: string, conflict: string) => call<{ok: true}>(`${syncBase(id)}/conflicts/${encodeURIComponent(conflict)}/dismiss`, {body: {}, timeout: 20_000, routeIsNew: true}),
-  // The central motor names the project (cloudId): it gets that project's owner's.
-  shared: (cloudId: string) => call<{project: {id: string}}>(`/api/studio/shared-project${CENTRAL ? `?project=${cloudId}` : ''}`, {timeout: 20_000, routeIsNew: true}),
+  shared: () => call<{project: {id: string}}>('/api/studio/shared-project', {timeout: 20_000, routeIsNew: true}),
 };
 
 // Publishing (publish.ts). A PUT the account presigned: send exactly these headers.
@@ -804,9 +691,8 @@ export const remoteProject = async (cloudId: string) => (await call<{project: Cl
 
 // A folder for it that the app can't see yet: no project.json until everything has arrived. The link is written first,
 // so a download cut in the middle finds its folder again.
-// ownerId: whose it is, on the central motor (which has no user of its own).
-export async function beginClone(dir: string, cloudId: string, ownerId?: number) {
-  const userId = CENTRAL ? (ownerId ?? null) : await currentUserId();
+export async function beginClone(dir: string, cloudId: string) {
+  const userId = await currentUserId();
   fs.mkdirSync(path.dirname(projectLinkFile(dir)), {recursive: true});
   writeJson(projectLinkFile(dir), {cloudId, userId, server: baseUrl(), linkedAt: Date.now(), localOnly: false} satisfies ProjectLink, 1);
 }
@@ -816,18 +702,3 @@ export function announceProjects() {
 }
 
 export const validCloudId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
-
-/* ───── The Biblioteca on the web (server/library-report.ts) ───── */
-
-// Each project here linked to this account, with its id there.
-export const linkedHere = () =>
-  signedIn()
-    ? locals().flatMap((p) => {
-        const l = activeLink(p.dir);
-        return l?.cloudId ? [{project: p.id, cloudId: l.cloudId}] : [];
-      })
-    : [];
-// ignored: this computer isn't the project's (the account keeps its computer's library only).
-export const reportLibrary = (cloudId: string, reels: ReelSummary[], extras: LibraryExtras) => call<{ok: true; ignored?: boolean}>('/api/motor/library', {body: {projectId: cloudId, reels, extras}, timeout: 30_000, routeIsNew: true});
-// One video's page: its detail and its reviews.
-export const reportReelPage = (cloudId: string, slug: string, page: ReelPage) => call<{ok: true; ignored?: boolean}>('/api/motor/library/page', {body: {projectId: cloudId, slug, page}, timeout: 30_000, routeIsNew: true});

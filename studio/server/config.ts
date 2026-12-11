@@ -14,12 +14,11 @@
 // tools/tts.py reads the same files. Only imports workspace.ts, platform.ts and scaffold.ts (the other server modules import this one).
 import fs from 'node:fs';
 import path from 'node:path';
-import {type Format, type ImageSources, type Profile, type SocialSourceId, type Voice, type VoiceRef} from '../shared/types.ts';
+import {IMAGE_SOURCES, SOCIAL_SOURCES, platformFormat, type Format, type ImageSources, type Profile, type SocialSourceId, type Voice, type VoiceRef} from '../shared/types.ts';
 
 import {CONFIG, GLOBAL_CONFIG, STYLES, VIDEOS, appConfig} from './workspace.ts';
 import {readJson, writeJson} from './platform.ts';
-import {DEFAULT_PROFILE, mergeProfile, readProfile} from '../shared/docs/profile.ts';
-import {DEFAULT_VOICE, mergeImages, mergeVoice, readImages, readSocial, readVoice, socialDoc} from '../shared/docs/settings.ts';
+import {cleanFormat} from './scaffold.ts';
 
 const PROFILE = () => path.join(CONFIG, 'profile.json');
 const VOICE = () => path.join(CONFIG, 'voice.json');
@@ -31,9 +30,32 @@ const CHROME = () => path.join(CONFIG, 'chrome.json');
 const orWorkspace = (file: string) => (fs.existsSync(file) ? file : path.join(GLOBAL_CONFIG, path.basename(file)));
 const videoVoiceFile = (slug: string) => path.join(VIDEOS, slug, 'voice.json');
 
-export {DEFAULT_PROFILE};
+export const DEFAULT_PROFILE: Profile = {
+  name: '',
+  language: 'español',
+  platform: 'Instagram Reels',
+  audience: '',
+  duration: 60,
+  caption: 'Gancho en las dos primeras líneas, una lista corta con los puntos del video, una pregunta y una llamada a guardarlo, unos 12 hashtags, y una línea de créditos con autor y licencia de cada imagen que lo pida.',
+  notes: '',
+  format: platformFormat('Instagram Reels'),
+  style: null,
+};
 
-export {DEFAULT_VOICE};
+export const DEFAULT_VOICE: Voice = {
+  enabled: true,
+  voiceId: null,
+  voiceName: null,
+  // The settings Cristian approved for narration (eleven_v4 a bit faster than normal, no extra style);
+  // each person still chooses their own voice.
+  model: 'eleven_v4',
+  speed: 1.16,
+  stability: 0.5,
+  similarity: 0.75,
+  style: 0,
+  speakerBoost: true,
+  wordsPerSec: 2.9, // measured with those settings; the sample in Ajustes → Voz measures each voice's own
+};
 
 // A settings file's fields ({} when missing or not an object).
 function readFields<T>(p: string): Partial<T> {
@@ -42,14 +64,44 @@ function readFields<T>(p: string): Partial<T> {
 }
 
 const str = (v: unknown, max = 2000) => (typeof v === 'string' ? v.trim().slice(0, max) : undefined);
+const num = (v: unknown, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : undefined);
+const clean = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 
 /* ───── Profile ───── */
 
-// The profile's rules are in shared/docs/profile.ts (the account's web uses the same ones); this is the file around them.
-export const getProfile = (): Profile => readProfile(readJson(PROFILE()));
+export function getProfile(): Profile {
+  const p = {...DEFAULT_PROFILE, ...readFields<Profile>(PROFILE())};
+  return {...p, format: formatFields(p.format) ?? platformFormat(p.platform), style: typeof p.style === 'string' && p.style ? p.style : null};
+}
+
+// The project's default style: null to go back to the workspace's; an id must be a style in styles/.
+function styleField(v: unknown): string | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null || v === '') return null;
+  if (typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,60}$/.test(v) && fs.existsSync(path.join(STYLES, v, 'style.json'))) return v;
+  throw Object.assign(new Error('ese estilo no existe'), {status: 400});
+}
+
+// A valid format, or undefined: the same check scripts/new-video.mjs makes when a video is created.
+const formatFields = cleanFormat;
 
 export function setProfile(input: unknown): Profile {
-  const next = mergeProfile(readJson(PROFILE()), input, (id) => fs.existsSync(path.join(STYLES, id, 'style.json')));
+  const i = (input ?? {}) as Record<string, unknown>;
+  const next = {
+    ...getProfile(),
+    ...clean({
+      name: str(i.name, 80),
+      language: str(i.language, 40),
+      platform: str(i.platform, 60),
+      audience: str(i.audience, 300),
+      duration: num(i.duration, 10, 600),
+      caption: str(i.caption),
+      notes: str(i.notes),
+      format: formatFields(i.format),
+      style: styleField(i.style),
+    }),
+  };
+  if (!next.language) next.language = DEFAULT_PROFILE.language;
   writeJson(PROFILE(), next);
   return next;
 }
@@ -63,12 +115,24 @@ export const authorName = () => getProfile().name || 'El autor';
 
 /* ───── Voice ───── */
 
-// The rules of voice.json, images.json and social.json are in shared/docs/settings.ts (the account's web uses the same
-// ones); this is the files around them.
-export const getVoice = (): Voice => readVoice(readJson(VOICE()));
+export const getVoice = (): Voice => ({...DEFAULT_VOICE, ...readFields<Voice>(VOICE())});
+
+const voiceFields = (i: Record<string, unknown>): Partial<Voice> =>
+  clean({
+    enabled: typeof i.enabled === 'boolean' ? i.enabled : undefined,
+    voiceId: i.voiceId === null ? null : str(i.voiceId, 80),
+    voiceName: i.voiceName === null ? null : str(i.voiceName, 120),
+    model: str(i.model, 80),
+    speed: num(i.speed, 0.7, 1.2),
+    stability: num(i.stability, 0, 1),
+    similarity: num(i.similarity, 0, 1),
+    style: num(i.style, 0, 1),
+    speakerBoost: typeof i.speakerBoost === 'boolean' ? i.speakerBoost : undefined,
+    wordsPerSec: num(i.wordsPerSec, 0.5, 6),
+  });
 
 export function setVoice(input: unknown): Voice {
-  const next = mergeVoice(readJson(VOICE()), input);
+  const next = {...getVoice(), ...voiceFields((input ?? {}) as Record<string, unknown>)};
   writeJson(VOICE(), next);
   return next;
 }
@@ -95,10 +159,18 @@ export function setVideoVoice(slug: string, voice: {voiceId: string; voiceName: 
 
 /* ───── Image sources ───── */
 
-export const getImageSources = (): ImageSources => readImages(readJson(orWorkspace(IMAGES())));
+// All on except generated images (the tools in tools/ read the same file and default).
+const DEFAULT_IMAGES = Object.fromEntries(IMAGE_SOURCES.map((s) => [s.id, s.id !== 'generated'])) as ImageSources;
+
+export const getImageSources = (): ImageSources => {
+  const saved = readFields<ImageSources>(orWorkspace(IMAGES()));
+  return Object.fromEntries(IMAGE_SOURCES.map((s) => [s.id, !s.key || (typeof saved[s.id] === 'boolean' ? saved[s.id] : DEFAULT_IMAGES[s.id])])) as ImageSources;
+};
 
 export function setImageSources(input: unknown): ImageSources {
-  const next = mergeImages(readJson(orWorkspace(IMAGES())), input);
+  const i = (input ?? {}) as Record<string, unknown>;
+  const next = getImageSources();
+  for (const s of IMAGE_SOURCES) if (s.key && typeof i[s.id] === 'boolean') next[s.id] = i[s.id] as boolean;
   writeJson(IMAGES(), next);
   return next;
 }
@@ -133,10 +205,15 @@ export function setChromeAccess(enabled: unknown): boolean {
 
 // The one chosen; before any choice, the first with a key (hasKey: settings.getKey, passed in so this module
 // doesn't import settings.ts), else Apify.
-export const getSocialSource = (hasKey: (name: string) => boolean): SocialSourceId => readSocial(readJson(orWorkspace(SOCIAL())), hasKey);
+export function getSocialSource(hasKey: (name: string) => boolean): SocialSourceId {
+  const saved = readFields<{source?: string}>(orWorkspace(SOCIAL())).source;
+  const known = SOCIAL_SOURCES.find((s) => s.id === saved);
+  return (known ?? SOCIAL_SOURCES.find((s) => hasKey(s.key)) ?? SOCIAL_SOURCES[0]).id;
+}
 
 export function setSocialSource(id: unknown): SocialSourceId {
-  const doc = socialDoc(id);
-  writeJson(SOCIAL(), doc);
-  return doc.source;
+  const s = SOCIAL_SOURCES.find((x) => x.id === id);
+  if (!s) throw Object.assign(new Error('fuente desconocida'), {status: 400});
+  writeJson(SOCIAL(), {source: s.id});
+  return s.id;
 }

@@ -60,7 +60,7 @@ before(async () => {
   const port = await freePort();
   url = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(import.meta.dirname, 'index.ts')], {
-    env: {...process.env, PORT: String(port), HOST: '127.0.0.1', REEL_STUDIO_WORKSPACE: path.join(root, 'ws'), REEL_STUDIO_CONFIG_DIR: path.join(root, 'cfg'), REEL_STUDIO_CLOUD_URL: 'http://127.0.0.1:9', REEL_STUDIO_TRASH: path.join(root, 'papelera')},
+    env: {...process.env, PORT: String(port), HOST: '127.0.0.1', REEL_STUDIO_WORKSPACE: path.join(root, 'ws'), REEL_STUDIO_CONFIG_DIR: path.join(root, 'cfg'), REEL_STUDIO_CLOUD_URL: 'http://127.0.0.1:9'},
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   await new Promise<void>((resolve, reject) => {
@@ -145,5 +145,4 @@ test('a carousel is published like a video (here, without a version it says so);
   assert.equal((await json('DELETE', '/api/reels/carrusel-qa')).status, 200);
   const {body} = await json('GET', '/api/reels');
   assert.deepEqual((body as unknown as {slug: string}[]).map((r) => r.slug), ['video-viejo']);
-  assert.deepEqual(fs.readdirSync(path.join(root, 'papelera')).map((n) => n.replace(/-\d+$/, '')), ['carrusel-qa'], 'it went to the Trash, not gone for good');
 });

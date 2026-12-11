@@ -47,11 +47,6 @@ export type ReelSummary = {
   release: ReelRelease | null; // where it stands on Instagram (the card's line under its hook); null: not finished yet
 };
 
-// What the Biblioteca on the web needs besides the list (server/library-report.ts): the models a review can run on and
-// the formats a video can be. And one video's page there: its detail and, for a video, its two reviews.
-export type LibraryExtras = {checkModels: CheckModels; formats: ReelFormat[]};
-export type ReelPage = {reel: ReelDetail | CarouselDetail; checks: {audience: ScriptCheckState; hook: HookCheckState} | null};
-
 // In the detail, words is the timed VO (src/words.json), not the summary's word count.
 // A video on its way out: sent and on its way (publishing), waiting for its time (scheduled, at), out (published, at:
 // when, null if Mi cuenta doesn't know) or rendered and not sent yet (ready). From publicaciones.json and Mi cuenta.
@@ -286,16 +281,7 @@ export type ChatState = {
   effort: string; // '' = the model's default
   mode: string; // how it asks for permission; '' if this agent has no choice
   context: ChatContext | null; // how full the session's context window is, as of its last reply
-  // On the web (the account's docs/motor-central.md §10, chat): a turn is a job for the motor. queued: what its turn
-  // says while it waits there ("2 antes que tú en la cola"); cost: the credits its last turn is expected to use, then
-  // what it used (null while unknown, or when it isn't charged).
-  queued?: string | null;
-  cost?: ChatCost | null;
 };
-export type ChatCost = {estimate: number | null; credits: number | null};
-// A turn as the motor reports it while it runs (its job's progress) and when it's over: the conversation's key (a
-// video's, once a general one moved to it), what it has said so far and the items of this turn, as in its file.
-export type ChatTurnReport = {key: string; chat: string; started: number | null; live: string; tool: string | null; items: ChatItem[]; context: ChatContext | null; moved?: string; omitted?: number};
 
 // The model and reasoning effort a conversation runs with, chosen in the chat's message box.
 export type AgentModel = {id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null};
@@ -423,7 +409,6 @@ export type ChatEvent =
   | {op: 'options'; model: string; effort: string}
   | {op: 'mode'; mode: string}
   | {op: 'moved'; to: string} // a general conversation went on in the video it created
-  | {op: 'reload'} // read it again (the web: its turn moved on the motor; chat '' is any of the key's)
   | {op: 'chats'};
 
 // workspace: the studio now works on another folder (every page reloads).
@@ -775,7 +760,6 @@ export type CloudProjectView = {
   createdAt: string;
   updatedAt: string;
   sync: SyncRemoteState | null;
-  origin?: 'app' | 'web'; // where it was created: a computer, or the web (the motor brings those by itself)
 };
 export type CloudProjectState = 'none' | 'pending' | 'linked' | 'other-account' | 'local-only' | 'deleted';
 export type LocalCloudProject = {id: string; name: string; created: number; cloudId: string | null; state: CloudProjectState};
@@ -793,9 +777,7 @@ export type CloudReelInsights = {code: string | null; mediaId: string; permalink
 /* ───── Projects: one per channel, in projects/<id>/ (server/workspace.ts) ───── */
 
 // avatar: when its picture (projects/<id>/avatar.*) last changed, for the image's URL; null: none (its initial shows).
-// shared: on the account's web, someone else's project that was shared with this user to see (owner: their name or
-// email); never set by the app's own server.
-export type Project = {id: string; name: string; created: number; videos: number; current: boolean; avatar: number | null; cloud: {id: string; active: boolean} | null; shared?: {owner: string}};
+export type Project = {id: string; name: string; created: number; videos: number; current: boolean; avatar: number | null; cloud: {id: string; active: boolean} | null};
 // What deleting a project would take with it. account: its Instagram handle; reels: those downloaded in Mi cuenta.
 export type ProjectContents = {videos: number; ideas: number; verticals: number; account: string | null; reels: number; inspiration: number; conversations: number};
 
@@ -809,10 +791,8 @@ export const MAX_ANALYSIS_SECONDS = 180; // the longest reel an account's "Anali
 // sources: an agent extracts what's new from Fuentes de información (those ids; none: every active one), on its CLI like an agent step.
 export type AutomationStep = {type: 'agent'; prompt: string; agent?: string; model?: string; effort?: string} | {type: 'sources'; sources: string[]; agent?: string; model?: string; effort?: string} | {type: 'account'; limit: number} | {type: 'post'; code: string; label: string} | {type: 'external'; username: string; limit: number}; // username ALL_EXTERNAL: every scanned account of the project when it runs
 export const ALL_EXTERNAL = '*';
-// tz: the time zone its cron is in (IANA), the one of whoever saved it last; absent: the computer that runs it (one saved
-// before there were zones).
-export type Automation = {id: string; name: string; cron: string; tz?: string; enabled: boolean; steps: AutomationStep[]; created: number};
-export type AutomationInput = Pick<Automation, 'name' | 'cron' | 'tz' | 'enabled' | 'steps'>;
+export type Automation = {id: string; name: string; cron: string; enabled: boolean; steps: AutomationStep[]; created: number};
+export type AutomationInput = Pick<Automation, 'name' | 'cron' | 'enabled' | 'steps'>;
 // interrupted: the studio closed while it was running.
 export type AutomationRunState = 'running' | 'done' | 'error' | 'stopped' | 'interrupted';
 // A step as it was when the run started. chat: its conversation (an agent's, once started). summary: what it ended up saying or doing.
@@ -834,8 +814,7 @@ export type MemoryEntry = {id: string; kind: MemoryKind; text: string; key?: str
 export type MemoryInput = {kind?: unknown; text?: unknown; key?: unknown; pinned?: unknown; closed?: unknown};
 // entries: newest first.
 export type AutomationMemory = {entries: MemoryEntry[]};
-// cloud: the project runs on Reel Studio en la nube (the central motor), not on a computer of his (the web says so).
-export type AutomationsView = { project: string; elsewhere: boolean; cloud?: boolean; automations: (Automation & {running: boolean})[]; runs: AutomationRun[]};
+export type AutomationsView = { project: string; elsewhere: boolean;automations: (Automation & {running: boolean})[]; runs: AutomationRun[]};
 
 /* ───── Fuentes de información (projects/<id>/sources/) ───── */
 

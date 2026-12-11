@@ -28,8 +28,6 @@ import * as carousel from './carousel.ts';
 import {listStyles} from './styles.ts';
 import {BEAT_TAGS, IMAGE_SOURCES, type ImageSourceId} from '../shared/types.ts';
 import type {AgentInfo, AutomationAgent, AgentState, ChatCommand, ChatContext, ChatEvent, ChatItem, ChatList, ChatOptions, ChatState, Comment, ServerEvent, UiContext} from '../shared/types.ts';
-import {GENERAL, agentOf, blankChat as blank, lastTsOf, metaOf, readStore, titleOf, type Chat, type Store} from '../shared/docs/chats.ts';
-export {GENERAL};
 
 // Where things are, as the agent sees them from the workspace (its cwd): the open project's videos and
 // config, and the way back up to the workspace from a video's folder (for the shared tools and .venv).
@@ -39,9 +37,13 @@ const UP = () => path.relative(path.join(VIDEOS, '_'), ROOT).split(path.sep).joi
 const projectLine = () => `Proyecto abierto: «${projectName()}» (${relPath(PROJECT_DIR)}/): sus videos están en ${V()}/, su perfil, voz y cuenta de Instagram en ${C()}/ lo que se descargó de esa cuenta (Mi cuenta) en ${relPath(PROJECT_DIR)}/account/ y los reels de otras cuentas que estudia (Inspiración) en ${relPath(PROJECT_DIR)}/inspiration/; sus fuentes de imágenes y su scraper también están en ${C()}/ (si no, valen los de config/). Cada carpeta de projects/ es otro canal: no toques los otros salvo que te lo pida. Lo compartido por todos está en la raíz: tools/, template/, styles/, skills, .venv y .env.`;
 
 
-// Each key (a reel, or _general) has several conversations, like tabs in an editor: chats/<key>.json in the project
-// keeps them all and which one is open (shared/docs/chats.ts; it syncs with the account, whose web shows them).
-// Closing a tab only hides it; it stays in the history.
+// Each key (a reel, or _general) has several conversations, like tabs in an editor: data/<key>.json keeps them
+// all and which one is open. Closing a tab only hides it; it stays in the history.
+// agent: the CLI whose session sessionId is (missing: Claude Code, from before there was a choice).
+// model / effort: chosen in its message box ('' = the CLI's default). context: how full it was after its last turn.
+// briefing: it just moved to a video, so its next turn is told the video's instructions; moveTold: its agent knows it can move.
+type Chat = {id: string; sessionId: string | null; agent?: string; items: ChatItem[]; created: number; seenAt?: number; closed?: boolean; model?: string; effort?: string; mode?: string; context?: ChatContext; briefing?: boolean; moveTold?: boolean};
+type Store = {active: string; chats: Chat[]};
 // stopped: the studio asked it to stop (the CLI may still exit with code 0 and no signal).
 // said: it wrote some reply (a local command like /cost may only answer in the result).
 // pending: the permissions it's waiting on, by their item in the conversation.
@@ -54,6 +56,7 @@ type Run = {dir: string; project: string; proc: ChildProcess; pending: Map<strin
 
 let seq = 0;
 const id = () => `${Date.now().toString(36)}${(seq++).toString(36)}`;
+const blank = (): Chat => ({id: id(), sessionId: null, items: [], created: Date.now()});
 
 // The model and effort a conversation runs with on this agent: its own choice if this agent has them, else the
 // last one chosen in this project (per agent), else the CLI's defaults.
@@ -77,7 +80,7 @@ function modeOf(c: Pick<Chat, 'mode'>, cli: AgentCli) {
 // dir: the workspace's conversations folder; a running turn pins the one it started in (see send).
 const file = (key: string, dir = DATA) => path.join(dir, `${key}.json`);
 function load(key: string, dir = DATA): Store {
-  let raw: unknown;
+  let raw: Partial<Store> & {sessionId?: string | null; items?: ChatItem[]; seenAt?: number};
   let text: string | null = null;
   try {
     text = fs.readFileSync(file(key, dir), 'utf8');
@@ -92,10 +95,19 @@ function load(key: string, dir = DATA): Store {
     }
     raw = {};
   }
-  // None yet, or from before tabs (one conversation per key): saved in the new shape so its id holds from now on.
-  const {store, old} = readStore(raw);
-  if (old) save(key, store, dir);
-  return store;
+  if (!raw || typeof raw !== 'object') raw = {};
+  // Before tabs there was one conversation per key: {sessionId, items, seenAt}.
+  if (!Array.isArray(raw.chats)) {
+    const items = raw.items ?? [];
+    const c: Chat = {...blank(), sessionId: raw.sessionId ?? null, items, seenAt: raw.seenAt, created: items[0]?.ts ?? Date.now()};
+    const st = {active: c.id, chats: [c]};
+    save(key, st, dir); // so its id holds from now on
+    return st;
+  }
+  const st = raw as Store;
+  if (!st.chats.length) st.chats.push(blank());
+  if (!st.chats.some((c) => c.id === st.active && !c.closed)) st.active = (st.chats.findLast((c) => !c.closed) ?? st.chats.at(-1)!).id;
+  return st;
 }
 // Atomic (written next to it and renamed over it): it's rewritten on every event of a turn, and a crash halfway must
 // not leave a cut file.
@@ -121,9 +133,32 @@ const emit = (key: string, chat: string, payload: ChatEvent) => broadcast({type:
 // The list of conversations changed (new, opened, closed, renamed by its first message, started/stopped).
 const emitList = (key: string) => broadcast({type: 'chat', slug: key, chat: '', op: 'chats'});
 
+// A conversation's name: its first message.
+function titleOf(c: Chat) {
+  const first = c.items.find((i) => i.role === 'user');
+  if (!first || first.role !== 'user') return null;
+  const t =
+    first.text.replace(/\s+/g, ' ').trim() ||
+    (first.comments.length ? `${first.comments.length} comentario${first.comments.length > 1 ? 's' : ''} ${first.comments.some((c) => c.slide) ? 'en las láminas' : 'en el timeline'}` : '') ||
+    (first.ideas?.length ? `Idea: ${first.ideas.map((i) => i.title).join(', ')}` : '') ||
+    (first.refs?.length ? (first.refs.every((r) => r.own) ? `Sobre: ${first.refs.map((r) => r.label || r.code).join(', ')}` : `Referencia: ${first.refs.map((r) => `@${r.account}`).join(', ')}`) : '');
+  return t.length > 60 ? `${t.slice(0, 60)}…` : t;
+}
+const lastTsOf = (c: Chat) => c.items.at(-1)?.ts ?? null;
+const unreadOf = (c: Chat) => {
+  const last = c.items.at(-1);
+  return !!last && last.role !== 'user' && last.ts > (c.seenAt ?? 0);
+};
+
+// The CLI whose session a conversation is (one from before there was a choice: Claude Code).
+const agentOf = (c: Chat) => (c.sessionId ? (c.agent ?? 'claude') : null);
+
 export function list(key: string): ChatList {
   const s = load(key);
-  return {active: s.active, chats: s.chats.map((c) => metaOf(c, runs.has(runKey(key, c.id))))};
+  return {
+    active: s.active,
+    chats: s.chats.map((c) => ({id: c.id, title: titleOf(c), created: c.created, lastTs: lastTsOf(c), running: runs.has(runKey(key, c.id)), unread: unreadOf(c), closed: !!c.closed, agent: agentOf(c)})),
+  };
 }
 
 export function state(key: string, chat: string): ChatState {
@@ -237,28 +272,6 @@ export function newChat(key: string) {
   save(key, s);
   emitList(key);
   return {id: c.id};
-}
-
-// The conversation the web named (a turn of it the motor runs, shared/docs/chats.ts): made with that id if it isn't
-// here yet, as a tab that doesn't take the open one (a file made just now has only an empty one: that one goes). How
-// many items it had: the turn's are the ones after them.
-export function ensureChat(key: string, chat: string) {
-  const s = load(key);
-  const c = s.chats.find((x) => x.id === chat);
-  if (c) return c.items.length;
-  if (s.chats.length === 1 && !s.chats[0].items.length && !s.chats[0].sessionId) s.chats = [];
-  s.chats.push(blank(chat));
-  if (!s.chats.some((x) => x.id === s.active)) s.active = chat;
-  save(key, s);
-  emitList(key);
-  return 0;
-}
-
-// A conversation's items as its file has them now, and its turn as it goes (null: none running here).
-export const itemsOf = (key: string, chat: string) => find(load(key), chat).items;
-export function turnOf(key: string, chat: string) {
-  const r = runs.get(runKey(key, chat));
-  return r ? {started: r.started, live: r.live, tool: r.tool, context: r.context ?? null} : null;
 }
 
 // A conversation for work nobody is watching (an automation's step): in the history, without a tab or taking the open one.
@@ -408,6 +421,9 @@ function commentsText(slug: string, comments: Comment[] | undefined) {
   return `Comentarios en el timeline${version} (abre y mira cada frame, que es una imagen, antes de responder):\n${lines.join('\n')}`;
 }
 
+// The general conversation, used from the library (not tied to a video). Reel slugs can't start
+// with "_", so no clash.
+export const GENERAL = '_general';
 
 // The examples of an empty general conversation, about what the project's audience (Ajustes → Proyecto) wants: the fast
 // model writes two and they're kept in the project until the audience changes. The file is pinned before asking,
@@ -811,8 +827,7 @@ export type SendInput = {text?: string; comments?: Comment[]; refs?: unknown; id
 // agent/model/effort: the CLI it runs on (an automation's step); absent: the one in Ajustes.
 // onDone's video: the one the conversation moved to when the turn ended (it's among that video's now). created: the videos it made.
 // env: more variables for its tools (an automation's agent: REEL_STUDIO_AUTOMATION, for tools/memory.py).
-// turnId: the id of its message in the conversation (a turn from the web: its job's, which the web shows meanwhile).
-export type Unattended = {system: string; onDone: (r: {ok: boolean; stopped: boolean; text: string; video?: string; created: string[]}) => void; agent?: string; model?: string; effort?: string; env?: Record<string, string>; turnId?: string};
+export type Unattended = {system: string; onDone: (r: {ok: boolean; stopped: boolean; text: string; video?: string; created: string[]}) => void; agent?: string; model?: string; effort?: string; env?: Record<string, string>};
 
 // note: text for the agent only, ahead of the message (not shown in the transcript).
 // chat: which conversation; by default the open one.
@@ -900,7 +915,7 @@ export function send(key: string, {text, comments, refs: rawRefs, ideas: rawIdea
       delete c.briefing;
       if (key === GENERAL) c.moveTold = true;
     });
-  push({id: unattended?.turnId ?? id(), role: 'user', text: text?.trim() ?? '', comments: comments ?? [], ...(refs.length ? {refs} : {}), ...(ideaRefs.length ? {ideas: ideaRefs} : {}), ...(images.length ? {images} : {}), ts: Date.now()});
+  push({id: id(), role: 'user', text: text?.trim() ?? '', comments: comments ?? [], ...(refs.length ? {refs} : {}), ...(ideaRefs.length ? {ideas: ideaRefs} : {}), ...(images.length ? {images} : {}), ts: Date.now()});
 
   let proc: ReturnType<typeof cli.turn>;
   try {

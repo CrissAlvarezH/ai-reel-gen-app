@@ -25,11 +25,9 @@ import {agentCli, onAbort} from './agent.ts';
 import {authorName, getProfile, getSocialSource} from './config.ts';
 import * as sc from './scrapecreators.ts';
 import {transcriberReady, venvPy} from './requirements.ts';
-import * as rules from '../shared/docs/inspiration.ts';
 import {BEAT_TAGS, MAX_ACCOUNT_REELS, MAX_ANALYSIS_SECONDS, SOCIAL_SOURCES} from '../shared/types.ts';
 import * as index from './inspiration-index.ts';
 import * as db from './db.ts';
-import {jobEnv, keyOf, meter} from './isolation.ts';
 import type {InspirationAccount, InspirationJob, InspirationList, InspirationProfile, InspirationReel, InspirationRef, InspirationStatus, ReelAnalysis, ReelTranscript, ServerEvent} from '../shared/types.ts';
 
 const ACTOR = 'apify~instagram-reel-scraper';
@@ -163,17 +161,59 @@ function reel(u: string, c: string, med: number | null): InspirationReel | null 
   const r = readReel(u, c);
   if (!r) return null;
   const d = reelDir(u, c);
-  let files: Set<string>;
+  const has = (f: string) => fs.existsSync(path.join(d, f));
+  let sheets: string[] = [];
   try {
-    files = new Set(fs.readdirSync(d));
+    sheets = fs.readdirSync(d).filter((f) => /^sheet_\d{2}\.jpg$/.test(f)).sort();
   } catch {
-    files = new Set();
+    /* gone */
   }
-  const f = {reel: r, analysis: readJson<ReelAnalysis>(path.join(d, 'analysis.json')), transcript: readJson<ReelTranscript>(path.join(d, 'transcript.json')), meta: readJson<Record<string, unknown>>(path.join(d, 'meta.json')), files};
-  return rules.reelView(u, c, f, med, {busy: busy.get(`${u}/${c}`) ?? stepOf(u)?.busy.get(c), refreshing: refreshing.has(`${u}/${c}`), fetched: readAccount(u)?.fetched});
+  const analysis = readJson<ReelAnalysis>(path.join(d, 'analysis.json'));
+  const b = busy.get(`${u}/${c}`) ?? stepOf(u)?.busy.get(c);
+  const meta = readJson<Record<string, unknown>>(path.join(d, 'meta.json'));
+  return {
+    account: u,
+    code: c,
+    url: r.url,
+    caption: r.caption,
+    posted: r.posted,
+    views: r.views,
+    likes: r.likes,
+    comments: r.comments,
+    duration: r.duration,
+    music: r.music,
+    ratio: med && r.views != null ? r.views / med : null,
+    files: {thumb: has('thumb.jpg'), hook: has('hook.jpg'), sheets},
+    transcript: readJson<ReelTranscript>(path.join(d, 'transcript.json')),
+    analysis,
+    state: b ?? (r.error ? 'error' : analysis ? 'ready' : processed(d) ? 'processed' : 'pending'),
+    error: r.error ?? null,
+    added: r.added,
+    metricsAt: r.metricsAt ?? readAccount(u)?.fetched ?? r.added,
+    refreshing: refreshing.has(`${u}/${c}`),
+    meta: meta && typeof meta === 'object' ? metaFields(meta) : null,
+  };
 }
 
-export const metaFields = rules.metaFields;
+// The saved metadata the page lists: text, numbers, yes/no and lists of text, objects one level deep
+// (musicInfo.song_name…). Left out: what the page already shows, Instagram's links (they expire) and
+// lists of objects (comments, tagged users: in meta.json for the agent).
+const SHOWN = new Set(['caption', 'url', 'inputUrl', 'videoUrl', 'displayUrl', 'images', 'shortCode']);
+export function metaFields(raw: Record<string, unknown>) {
+  const out: Record<string, string | number | boolean | string[]> = {};
+  const put = (k: string, v: unknown) => {
+    if (typeof v === 'string') {
+      if (v && !/^https?:\/\//.test(v)) out[k] = v.slice(0, 500);
+    } else if (typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+    else if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'string')) out[k] = (v as string[]).filter((x) => !/^https?:\/\//.test(x)).slice(0, 50);
+  };
+  for (const [k, v] of Object.entries(raw)) {
+    if (SHOWN.has(k)) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v)) for (const [k2, v2] of Object.entries(v)) put(`${k}.${k2}`, v2);
+    else put(k, v);
+  }
+  return out;
+}
 
 function summary(u: string): InspirationAccount | null {
   const a = readAccount(u);
@@ -191,20 +231,6 @@ export async function status(): Promise<InspirationStatus> {
   return {accounts, scraper: {id: src.id, label: src.label, ready: !!getKey(src.key)}, transcriber: await transcriberReady(), loose: {job: looseJob, error: looseError}};
 }
 
-// Everything Inspiración is doing now, for the web (a job of this computer follows it until it's idle): each
-// account's job, the loose download, the reels being processed or analysed and those whose numbers are being read.
-export function activity() {
-  const accounts: Record<string, InspirationJob> = Object.fromEntries(jobs);
-  const reels: Record<string, 'processing' | 'analyzing'> = Object.fromEntries(busy);
-  for (const [dir, st] of steps) {
-    const u = path.basename(dir);
-    accounts[u] ??= st.job;
-    for (const [c, b] of st.busy) reels[`${u}/${c}`] = b;
-  }
-  return {accounts, loose: looseJob, busy: reels, refreshing: [...refreshing], pipelines: [...pipelines.keys()]};
-}
-export const active = () => !!(jobs.size || looseJob || busy.size || refreshing.size || pipelines.size || steps.size);
-
 const checkAccount = (u: string) => {
   if (!USER.test(u) || !readAccount(u)) throw httpError(404, 'cuenta no encontrada');
 };
@@ -221,9 +247,30 @@ export function reels(u: string | null): InspirationReel[] {
 }
 
 // The reels table: one page of the index, with what's running now over its saved state.
+const STATES = ['ready', 'unanalysed', 'error'] as const;
+const DURS = ['short', 'mid', 'long', 'xl'] as const;
 export function list(scope: string, raw: Record<string, unknown>): InspirationList {
   if (scope !== 'all' && scope !== 'loose') checkAccount(scope);
-  const {rows, total, counts} = index.list(rules.listQuery(scope, raw));
+  const s = (k: string) => (typeof raw[k] === 'string' && raw[k] ? (raw[k] as string) : undefined);
+  const n = (k: string) => (Number.isFinite(Number(raw[k])) && Number(raw[k]) > 0 ? Number(raw[k]) : undefined);
+  const pick = <T extends string>(k: string, xs: readonly T[]) => (xs.includes(raw[k] as T) ? (raw[k] as T) : undefined);
+  const account = s('account')?.toLowerCase();
+  const {rows, total, counts} = index.list({
+    scope,
+    q: s('q')?.slice(0, 200),
+    account: account && USER.test(account) ? account : undefined,
+    minRatio: n('minRatio'),
+    minViews: n('minViews'),
+    sinceDays: n('sinceDays'),
+    dur: pick('dur', DURS),
+    beat: pick('beat', BEAT_TAGS),
+    cta: pick('cta', ['yes', 'no'] as const),
+    state: pick('state', STATES),
+    sort: s('sort'),
+    desc: raw.desc !== 'false' && raw.desc !== false,
+    page: n('page') ?? 0,
+    size: n('size') ?? 10,
+  });
   return {
     rows: rows.map((r) => {
       const k = `${r.account}/${r.code}`;
@@ -403,7 +450,6 @@ export async function runActor<T>(actor: string, input: unknown, maxUsd: number)
     run = ((await api(`/actor-runs/${run.id}?waitForFinish=60`)) as {data: typeof run}).data;
   }
   const items = ((await api(`/datasets/${run.defaultDatasetId}/items?clean=true&format=json`)) ?? []) as T[];
-  meter({kind: 'scrape_items', amount: items.length, provider: 'apify', credential: keyOf('APIFY_TOKEN')?.credential});
   const problem = run.status === 'SUCCEEDED' ? null : `la descarga en Apify terminó en ${run.status}${run.statusMessage ? ` (${run.statusMessage})` : ''}`;
   if (!items.length && problem) throw new Error(problem);
   return {items, problem};
@@ -804,7 +850,7 @@ const processReel = (u: string, c: string, signal?: AbortSignal) => processDir(r
 // outlives: reset() doesn't kill it (an automation's: its signal does).
 export function processDir(d: string, signal?: AbortSignal, outlives = false) {
   return new Promise<void>((resolve, reject) => {
-    const p = spawn(venvPy(), [path.join(ROOT, 'tools', 'inspiration.py'), d], {cwd: ROOT, env: jobEnv(), detached: GROUP});
+    const p = spawn(venvPy(), [path.join(ROOT, 'tools', 'inspiration.py'), d], {cwd: ROOT, env: process.env, detached: GROUP});
     if (!outlives) procs.add(p);
     let err = '';
     const timer = setTimeout(() => killTree(p), 10 * 60_000);

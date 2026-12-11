@@ -1,6 +1,0 @@
-# The build's context is the repo's root: only what the Dockerfile copies.
-*
-!tools/requirements.txt
-!tools/requirements-whisper.txt
-!template/package.json
-!studio/container/entrypoint.sh

@@ -6,13 +6,12 @@ import {Dialog, DialogContent, DialogTitle} from '@/components/ui/dialog';
 import {Tabs, TabsList, TabsTrigger} from '@/components/ui/tabs';
 import CardGridSkeleton from '@/components/common/CardGridSkeleton';
 import EmptyState from '@/components/common/EmptyState';
-import {ON_WEB, api, profileApi, useSocket, type Style} from './api';
+import {api, profileApi, useSocket, type Style} from './api';
 import {useStudio} from './studio';
 
 // Estilos: the visual styles a reel can be made in, read from styles/<id>/style.json in the workspace.
 // #/estilos is the grid of styles; #/estilos/<id> is one style in detail. "Nuevo estilo" opens a conversation
-// where the agent asks for it (name, colours, references…) and writes it; the page reloads when it appears. On the web
-// the page only shows them: making one is a conversation, which stays in the app.
+// where the agent asks for it (name, colours, references…) and writes it; the page reloads when it appears.
 
 // The styles' typefaces, so the samples show in their own font (loaded once, only on this page).
 function useStyleFonts(styles: Style[] | null) {
@@ -111,11 +110,9 @@ function StyleGrid({styles}: {styles: Style[]}) {
           <StylesFormatsTabs value="styles" />
           {err && <p className="mt-1 text-sm text-destructive">{err}</p>}
         </div>
-        {!ON_WEB && (
-          <Button onClick={create} disabled={busy} title="Abre una conversación con el agente: te pide el nombre, los colores, referencias e imágenes, y crea el estilo">
-            {busy ? <Loader2 className="animate-spin" /> : <Plus />} Nuevo estilo
-          </Button>
-        )}
+        <Button onClick={create} disabled={busy} title="Abre una conversación con el agente: te pide el nombre, los colores, referencias e imágenes, y crea el estilo">
+          {busy ? <Loader2 className="animate-spin" /> : <Plus />} Nuevo estilo
+        </Button>
       </div>
       {styles.length === 0 ? (
         <EmptyState icon={Palette} title="Todavía no hay estilos." />

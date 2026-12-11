@@ -3,12 +3,12 @@
 #        unsplash.py --get <id> <out.jpg>  -> downloads it and prints the credit line for CREDITS.md
 # Always download with --get: Unsplash's API terms ask to report each download. Needs UNSPLASH_ACCESS_KEY.
 import json, sys, urllib.parse, urllib.request
-from keys import api as gate, key, source_on
+from keys import key, source_on
 
 if not source_on("unsplash"):
     sys.exit("Unsplash está desactivada en Reel Studio → Ajustes → Extracción de datos → Imágenes.")
 H = {"Authorization": f"Client-ID {key('UNSPLASH_ACCESS_KEY')}", "Accept-Version": "v1", "User-Agent": "reel-studio/1.0"}
-api = lambda url: json.load(urllib.request.urlopen(urllib.request.Request(gate("unsplash", url), headers=H), timeout=30))
+api = lambda url: json.load(urllib.request.urlopen(urllib.request.Request(url, headers=H), timeout=30))
 
 if sys.argv[1] == "--get":
     pid, out = sys.argv[2], sys.argv[3]

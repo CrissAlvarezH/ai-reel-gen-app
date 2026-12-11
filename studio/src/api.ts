@@ -3,22 +3,12 @@ import type {CalendarPublication, PublishInput, VideoPublication, VideoPublicati
 
 export type * from '../shared/types';
 
-// On the web (the cloud's web/, whose web-net.ts sets it before any page loads), what only this computer can do (show
-// a file in its folder, a comment for the agent's next message, his recording) gives way to what the web does:
-// downloading the file.
-export const ON_WEB = (globalThis as {REEL_STUDIO_WEB?: boolean}).REEL_STUDIO_WEB === true;
-export const downloadHref = (url: string) => `${url.split('?')[0]}?download=1`;
-
 async function json<T>(res: Response): Promise<T> {
   // The server always answers JSON; anything else (e.g. while it restarts) is an error, not an empty result.
   const body = await res.json().catch(() => null);
   if (!res.ok || body === null) throw new Error(body?.error ?? `HTTP ${res.status}`);
   return body as T;
 }
-
-// What creating one answers: here, the video or carousel made (its agent already has the message). On the web it's made
-// on the motor as a turn of a general conversation (chat), which goes on in it once it exists.
-export type NewPublication = {slug: string; title: string; kind?: 'carousel'} | {slug?: undefined; chat: string};
 
 export const api = {
   reels: () => fetch('/api/reels').then((r) => json<ReelSummary[]>(r)),
@@ -27,10 +17,10 @@ export const api = {
   // videoFormat: the kind of video (formats/<id>); clips: his recording, staged with uploadClip(), in order;
   // choice: the model and effort picked for it, if he changed them; brief: instructions for the agent only, not shown.
   create: (text: string, context?: unknown, style?: string, videoFormat?: string, clips?: string[], choice?: {model: string; effort: string}, brief?: string) =>
-    fetch('/api/reels', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text, brief, context, style, videoFormat, clips, ...choice})}).then((r) => json<NewPublication>(r)),
+    fetch('/api/reels', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text, brief, context, style, videoFormat, clips, ...choice})}).then((r) => json<{slug: string; title: string}>(r)),
   // A new carousel (kind "carousel"): named like a video from its first message; from: a video whose script it starts from.
   createCarousel: (text: string, context?: unknown, style?: string, from?: string, choice?: {model: string; effort: string}, brief?: string) =>
-    post('/api/reels', {kind: 'carousel', text, brief, context, style, from, ...choice}) as Promise<NewPublication>,
+    post('/api/reels', {kind: 'carousel', text, brief, context, style, from, ...choice}) as Promise<{slug: string; title: string; kind: 'carousel'}>,
   // Carousels (server/carousel.ts): the draft (carousel.json) and its versions (out/vN/).
   carousel: (slug: string) => fetch(`/api/carousels/${slug}`).then((r) => json<CarouselDetail>(r)),
   reorderSlides: (slug: string, order: string[]) =>

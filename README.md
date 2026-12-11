@@ -3,6 +3,9 @@
 Short narrated explainer reels (9:16, Spanish), animated in code with [Remotion](https://remotion.dev) in a halftone
 paper-collage style, narrated with ElevenLabs, made with Claude Code.
 
+Reel Studio on the web and the Engine that served it are now Social Sannin, a separate product in its own repos
+(`social-sannin-web`, `social-sannin-engine`); this repo is only the desktop app again.
+
 ## Contents
 
 - [Features](#features)
@@ -190,8 +193,7 @@ working or has replied) and follows you: inside a video it is that video's conve
 run in the repo root, so they follow CLAUDE.md, the reel-studio skill and the video's style. Every message carries where you are in the
 UI (page, version in the player, second and act, open tab, unsaved script), so "esto" or "aquí" needs no explaining. Pause the video and press **Comentar aquí** to attach
 a note to that instant: Claude gets the time, act, spoken words and a grab of the frame. Transcripts live in
-each project's `chats/` (one file per video, plus `_general.json`), which syncs with the account like the videos, so the
-web's chat and the app show the same conversations; `claude --resume <id>` (shown under the input) continues the same session in a terminal.
+each project's `chats/` (gitignored, never synced); `claude --resume <id>` (shown under the input) continues the same session in a terminal.
 
 **Projects**: the selector at the top of the sidebar switches channel. Each project (`projects/<id>/`) has its own
 videos, Mi cuenta, profile, voice and conversations; Inspiración, keys, image sources, the scraper, styles, tools and
@@ -235,79 +237,6 @@ page asks for a workspace folder and copies them there (this repo can be chosen 
 replaced), then checks Claude Code, the requirements (Node, npm, ffmpeg, Python, the .venv), keys, profile and
 voice. It is ad-hoc signed, not notarized: on another Mac open it the first time with right click → Abrir. It
 listens only on this machine (`HOST=0.0.0.0` opens it to the network).
-
-### The motor (no UI)
-```
-cd studio && npm run motor            # the server alone: API, agents, automations, sync; no React app, no Vite
-cd studio && npm run desktop:motor    # the same from the desktop app: an icon in the menu bar, no window or Dock icon
-```
-The motor is Reel Studio for the web (`ai-reel-gen-cloud`'s `docs/web-y-motor.md`): it only listens on this machine,
-keeps every linked project in step with the account by itself (it asks what changed every 10 s and sends a settings or
-ideas change 5 s after it), and tells the account it's running every 30 s (the panel's Equipos shows it online). The
-menu bar app starts it again when it stops, writes its output to `motor.log` in the app's settings folder, and,
-installed, can open at login. Signing in and choosing the workspace are still done in the app with its window.
-
-#### The central motor
-With a motor credential (`ai-reel-gen-cloud`'s `docs/motor-central.md`, made there with `npm run motor-credential -- create
-"<nombre>"`), the motor is the central one: it serves every project made on the web, whoever owns it, with no one signed in.
-```
-cd studio && REEL_STUDIO_MOTOR_TOKEN=<token> REEL_STUDIO_WORKSPACE=<carpeta> npm run motor
-```
-- `REEL_STUDIO_MOTOR_TOKEN`: the credential (or `{"token": "…"}` in `motor.json` in the app's settings folder,
-  `REEL_STUDIO_CONFIG_DIR`). Without it the motor is a user's, as above.
-- `REEL_STUDIO_MOTOR_KEEP_DAYS` (or `keepDays` in `motor.json`, 14 by default): a project with no job in that many days
-  leaves the disk; its next job brings it back from the account.
-- Each user's projects go in `users/<userId>/projects/<projectId>/`, and their own styles and formats in
-  `users/<userId>/`; the template, tools, skills, `.venv` and built-in styles stay at the workspace's root for everyone.
-- Each job gets its owner's keys from the account for itself alone (`server/isolation.ts`): never the workspace's `.env`.
-  The motor has no keys of its own, and doesn't run schedules or automatic audits: only what the web asks for.
-
-#### Jobs in containers
-On the central motor, what runs the agent's or a user's code goes in a container of its own, made for it and removed
-when it ends, is stopped or runs out of time (`server/isolation.ts` `spawnIsolated`): an agent's turn (Claude Code, in
-chats and automations), a carousel's `render.sh` and a video's `npm install`. Downloads, estimates and edits run in the
-motor as always. The container gets its project's folder (read-write) and the shared files (`tools/`, templates,
-`scripts/`, styles, formats, skills, `CLAUDE.md`, `config/`; read-only) at the same paths, its job's gate instead of
-any key (below), limits of CPU, memory and time, internet but no local network, and a user that isn't root with no
-capabilities. Never the workspace's `.env`,
-`.reel-studio/` or another user's folder. Claude's one-off answers with no tools (analyses, reviews) stay in the motor.
-```
-studio/scripts/build-runner-image.sh            # reel-studio-runner:latest (≈2.4 GB): Node 22, Python with tools/' requirements,
-                                                # ffmpeg, Remotion's headless Chrome, Claude Code
-cd studio && REEL_STUDIO_ISOLATION=docker REEL_STUDIO_MOTOR_TOKEN=<token> REEL_STUDIO_WORKSPACE=<carpeta> npm run motor
-```
-- `REEL_STUDIO_ISOLATION`: `docker` or `none` (the default: the desktop app and a motor on its owner's Mac run
-  everything here, as before). Anything else stops the motor. With `docker`, agents are Claude Code only (the image's).
-- `REEL_STUDIO_RUNNER_IMAGE` (`reel-studio-runner:latest`), `REEL_STUDIO_RUNNER_NETWORK` (`reel-studio-jobs`, made at
-  start: a bridge with no traffic between containers), `REEL_STUDIO_DOCKER` (the docker CLI, `docker`).
-- `REEL_STUDIO_RUNNER_AGENT` (`cpus=2,memory=4g,minutes=60`) and `REEL_STUDIO_RUNNER_RENDER`
-  (`cpus=4,memory=6g,minutes=60`): limits by class; CPUs never past what docker's machine has.
-- The build takes `CLAUDE_CODE_VERSION` (`latest`) and `WITH_WHISPER=0` (without faster-whisper and yt-dlp).
-- The network: the entrypoint (`studio/container/entrypoint.sh`) closes private, link-local (cloud metadata), CGNAT,
-  multicast and reserved ranges and this computer's own addresses inside the container's network namespace, then drops
-  root and every capability, so the job can't open them again. It works the same on Linux and on Docker Desktop or
-  colima on macOS, where `host.docker.internal` and the VM's gateway are private addresses too. On Linux the host's
-  services that listen on a public address are closed too (its addresses go in the list); the motor itself listens on
-  127.0.0.1 only.
-- **The job's gate** (`server/gate.ts`): no real key goes in a container (whatever is in it, its agent can read, also
-  from `/proc/<pid>/environ` of Claude's own process). Each job gets a random token, only in the motor's memory and good
-  while it runs, and an HTTP server of the motor that its container reaches as `reel-gate` (the one address and port its
-  firewall leaves open): `ANTHROPIC_BASE_URL` points Claude Code there, which puts on the job's credential (the
-  service's key, its owner's or the internal plan's subscription) and meters each answer's tokens, a stream too;
-  `tools/tts.py` and the image sources' tools go through it (`tools/keys.py` `api()`), which puts on the owner's key (for
-  the voice, else the service's) and counts the voice's characters; and `REEL_STUDIO_URL` is the gate, so
-  `tools/ideas.py`, `research.py`, `social.py`, `sources.py`, `memory.py` and the agent's `curl` reach the motor's API,
-  only what they use and only on the job's project, as the job's work (what it spends is the job's, and what it leaves
-  going the job waits for). A token that isn't a live job's gets a 401.
-- `REEL_STUDIO_SERVICE_ELEVENLABS_API_KEY` (or `serviceKeys` in `motor.json`): the service's voice, for owners with no
-  key of their own. `REEL_STUDIO_GATE_LISTEN`: where the gate listens (127.0.0.1 on macOS, which a container reaches as
-  docker's `host-gateway`; the jobs network's gateway on Linux); `REEL_STUDIO_GATE_PORT` (any free one by default).
-  `REEL_STUDIO_GATE_UPSTREAMS=anthropic=http://…,elevenlabs=…`: other servers behind it, for tests only.
-- Its Claude sessions (for `--resume`) and npm's cache stay in the project's `.reel-studio/.cache/`, out of the sync.
-  When it ends, the links it left in its project pointing out of it are removed (the motor reads its files outside).
-- `REEL_STUDIO_DOCKER_TEST=1 REEL_STUDIO_DOCKER_TEST_DIR=~/… node --test server/isolation-docker.test.ts` checks it
-  with the real image (Claude Code runs, what it sees, the network, the gate with a fake Claude API and a fake
-  ElevenLabs, a carousel rendered); nothing is spent.
 
 ## Rebuild a reel's media
 Renders (`out/`), WAVs in `public/` and downloaded photos (`assets/src/`) are not committed.

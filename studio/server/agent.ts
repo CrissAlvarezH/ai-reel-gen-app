@@ -12,8 +12,6 @@ import {GROUP, IS_MAC, IS_WIN, killTree, needsShell} from './platform.ts';
 import {appConfig, setAppConfig, ROOT} from './workspace.ts';
 import {killServer, startServer} from './opencode-server.ts';
 import type {OpenCodeTurn} from './opencode-turn.ts';
-import {agentEnv, isolating, jobEnv, jobModel, meterClaude, meteredByGate, spawnIsolated} from './isolation.ts';
-import {CLAUDE_MODELS} from '../shared/docs/models.ts';
 
 // What a turn's output means, whatever CLI produced it.
 export type AgentEvent =
@@ -262,9 +260,6 @@ async function locate(name: string, known: string[]): Promise<string | null> {
   return known.find(executable) ?? null;
 }
 
-// The runner's image carries Claude Code only (studio/container/Dockerfile).
-const ONLY_CLAUDE = 'con el aislamiento en contenedores los agentes corren con Claude Code';
-
 /* ───── Claude Code ───── */
 
 const HOME = os.homedir();
@@ -308,9 +303,8 @@ export const claude: AgentCli = {
 
   permissionModes: () => CLAUDE_MODES,
 
-  turn({prompt, systemPrompt, resume, cwd, env, model: asked, effort, chrome, mode}) {
+  turn({prompt, systemPrompt, resume, cwd, env, model, effort, chrome, mode}) {
     const asks = !!mode && mode !== 'bypassPermissions';
-    const model = jobModel(asked); // on the central motor, within what the job's plan allows
     // Said either way: the CLI's own default must not turn it on behind the project's switch.
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', asks ? mode : 'bypassPermissions', chrome ? '--chrome' : '--no-chrome', '--append-system-prompt', systemPrompt];
     // To ask, the CLI writes each question to stdout and reads the answer from stdin, which stays open until the turn's result.
@@ -318,9 +312,7 @@ export const claude: AgentCli = {
     if (resume) args.push('--resume', resume);
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    // Isolated (the central motor), the turn runs in its job's container, with the claude of the image.
-    const proc = isolating() ? spawnIsolated('agent', 'claude', args, {cwd, env, claude: true}) : start(claudePath ?? 'claude', args, {cwd, env: agentEnv(env)});
-    if (!meteredByGate.has(proc)) meterClaude(proc.stdout); // through its gate, the gate meters its tokens
+    const proc = start(claudePath ?? 'claude', args, {cwd, env: {...process.env, ...env}});
     if (asks) {
       proc.stdin.on('error', () => {}); // an answer to a turn that just ended
       proc.stdin.write(`${JSON.stringify({type: 'user', message: {role: 'user', content: prompt}})}\n`);
@@ -392,11 +384,10 @@ export const claude: AgentCli = {
       ...images.map((f) => ({type: 'image', source: {type: 'base64', media_type: f.endsWith('.png') ? 'image/png' : 'image/jpeg', data: fs.readFileSync(f).toString('base64')}})),
       {type: 'text', text: prompt},
     ];
-    const alias = jobModel(use || (model === 'fast' ? 'haiku' : 'sonnet'))!;
+    const alias = use || (model === 'fast' ? 'haiku' : 'sonnet');
     const args = ['-p', '--model', alias, ...(effort ? ['--effort', effort] : []), '--no-session-persistence', ...(web ? ['--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch'] : ['--tools', '']), '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--system-prompt', system];
     return new Promise((resolve, reject) => {
-      const p = start(claudePath ?? 'claude', args, {cwd: os.tmpdir(), detached: GROUP, env: agentEnv()});
-      meterClaude(p.stdout);
+      const p = start(claudePath ?? 'claude', args, {cwd: os.tmpdir(), detached: GROUP});
       let out = '';
       let err = '';
       const timer = setTimeout(() => killTree(p), timeout);
@@ -424,7 +415,7 @@ export const claude: AgentCli = {
   // Its own /usage, which answers without calling a model (no tokens); no session is left in the history.
   usage() {
     return new Promise<AgentUsage>((resolve, reject) => {
-      const p = start(claudePath ?? 'claude', ['-p', '--output-format', 'json', '--no-session-persistence'], {cwd: os.tmpdir(), detached: GROUP, env: jobEnv()});
+      const p = start(claudePath ?? 'claude', ['-p', '--output-format', 'json', '--no-session-persistence'], {cwd: os.tmpdir(), detached: GROUP});
       let out = '';
       let err = '';
       const timer = setTimeout(() => killTree(p), 30_000);
@@ -442,8 +433,14 @@ export const claude: AgentCli = {
     });
   },
 
-  // shared/docs/models.ts: the web's chat offers the same.
-  models: () => CLAUDE_MODELS,
+  // The ids are Claude Code's aliases, which move to newer versions on their own: update the labels when they do.
+  models: () => [
+    {id: '', label: 'Predeterminado', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
+    {id: 'fable', label: 'Fable 5.1', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
+    {id: 'opus', label: 'Opus 5.5', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
+    {id: 'sonnet', label: 'Sonnet 5.5', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
+    {id: 'haiku', label: 'Haiku 5.5', efforts: CLAUDE_EFFORTS, defaultEffort: null, contextWindow: null},
+  ],
 
   commands() {
     // The list the last session gave (skills, plugins, built-ins); before any, the built-ins below and the
@@ -456,6 +453,7 @@ export const claude: AgentCli = {
   },
 };
 
+const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // Built-ins that work in a headless turn, described in the studio's language.
 const CLAUDE_BUILTINS: Record<string, string> = {
   compact: 'Resume la conversación para liberar contexto (puedes decirle qué conservar)',
@@ -652,8 +650,7 @@ export const codex: AgentCli = {
       ...(resume ? [resume] : []),
       '-',
     ];
-    if (isolating()) throw new Error(ONLY_CLAUDE);
-    const proc = start(codexPath ?? 'codex', args, {cwd, env: jobEnv(env)});
+    const proc = start(codexPath ?? 'codex', args, {cwd, env: {...process.env, ...env}});
     proc.stdin.end(prompt);
     return proc;
   },
@@ -889,8 +886,7 @@ export const opencode: AgentCli = {
 
   turn({prompt, systemPrompt, resume, cwd, env, model, effort}) {
     // Its own process (see opencode-turn.ts): a stop and the stream work like any other CLI's.
-    if (isolating()) throw new Error(ONLY_CLAUDE);
-    const proc = start(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(import.meta.dirname, 'opencode-turn.ts')], {cwd, env: jobEnv(env)});
+    const proc = start(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(import.meta.dirname, 'opencode-turn.ts')], {cwd, env: {...process.env, ...env}});
     const t: OpenCodeTurn = {bin: opencodePath ?? 'opencode', prompt, systemPrompt, resume, model, effort};
     // Stopped before it has read all this (the turn plus its system prompt don't fit the pipe's buffer): the write fails, and unhandled it would take the studio down.
     proc.stdin.on('error', () => {});

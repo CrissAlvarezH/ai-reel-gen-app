@@ -20,13 +20,9 @@ const REEL_FILE = /^(account\.json|avatar\.jpg|reel\.json|meta\.json|transcript\
 const RESEARCH_DOC = /^research\/[0-9a-f]{8}\/(research\.json|videos\/[^/]+\/(reel|analysis)\.json)$/;
 const RESEARCH_REEL = /^research\/[0-9a-f]{8}\/videos\/[^/]+\/(meta\.json|transcript\.json|thumb\.jpg|hook\.jpg|sheet_\d+\.jpg)$/;
 const VIDEO = /^videos\/([a-z0-9][a-z0-9-]{0,60})\/(.+)$/;
-// The agent's conversations (shared/docs/chats.ts), one file per video and the general one, with the videos: the web's
-// chat reads them, and his other computers see what was said there. Files, not documents: a long conversation passes
-// what a document may weigh.
-const CHAT = /^chats\/(_general|[a-z0-9][a-z0-9-]{0,60})\.json$/;
 const JUNK_FILE = /(\.pyc|\.tmp)$/i;
-// Of a video's out/, what the web shows and publishes: each render (out/<name>.mp4, not the .raw.mp4 it's made from),
-// its cover, and a carousel's versions (out/vN/: version.json and its slides). Boards and test stills stay here.
+// Of a video's out/, what's ready to publish from another computer: each render (out/<name>.mp4, not the .raw.mp4 it's
+// made from), its cover, and a carousel's versions (out/vN/: version.json and its slides). Boards and test stills stay here.
 export const RENDER = /^out\/(?:[^/]+\.mp4|miniatura\.(?:png|jpe?g|webp)|v\d+\/(?:version\.json|\d{2,3}\.png))$/i;
 
 // A path from either side, before anything else looks at it: relative, with forward slashes, in NFC, and without any
@@ -55,7 +51,6 @@ function projectFile(rel: string): Classified | null {
   if (rel === 'fact-audit.json') return {group: 'audit', storage: 'doc'};
   if (rel === 'sources/sources.json' || rel === 'sources/items.json') return {group: 'sources', storage: 'doc'};
   if (/^avatar\.(png|jpg|webp)$/.test(rel)) return {group: 'settings', storage: 'blob'};
-  if (CHAT.test(rel)) return {group: 'videos', storage: 'blob'};
   if (/^sources\/items\/[^/]+\.md$/.test(rel)) return {group: 'sources', storage: 'blob'};
   const v = VIDEO.exec(rel);
   if (v) return videoFile(v[2]) ? {group: 'videos', storage: 'blob'} : null;
@@ -89,12 +84,10 @@ export function pruned(rel: string, channel: Channel) {
 
 /* ───── Scopes ───── */
 
-// chats: only the conversations (each one goes up a few seconds after it changes, like a document).
-export type Scope = {kind: 'full'} | {kind: 'group'; group: SyncGroupId} | {kind: 'video'; slug: string} | {kind: 'chats'};
+export type Scope = {kind: 'full'} | {kind: 'group'; group: SyncGroupId} | {kind: 'video'; slug: string};
 
 export function parseScope(v: unknown): Scope | null {
   if (v === undefined || v === 'full') return {kind: 'full'};
-  if (v === 'chats') return {kind: 'chats'};
   if (typeof v !== 'string') return null;
   const [kind, value, extra] = v.split(':');
   if (extra !== undefined) return null;
@@ -103,34 +96,29 @@ export function parseScope(v: unknown): Scope | null {
   return null;
 }
 
-export const scopeKey = (s: Scope) => (s.kind === 'full' ? 'full' : s.kind === 'chats' ? 'chats' : s.kind === 'group' ? `group:${s.group}` : `video:${s.slug}`);
-// The group a scope belongs to (null: every group).
-export const groupOf = (s: Scope): SyncGroupId | null => (s.kind === 'video' || s.kind === 'chats' ? 'videos' : s.kind === 'group' ? s.group : null);
+export const scopeKey = (s: Scope) => (s.kind === 'full' ? 'full' : s.kind === 'group' ? `group:${s.group}` : `video:${s.slug}`);
 
 // Whether a job of scope a already does everything a job of scope b would.
 export function covers(a: string, b: string) {
-  return a === b || a === 'full' || (a === 'group:videos' && (b.startsWith('video:') || b === 'chats'));
+  return a === b || a === 'full' || (a === 'group:videos' && b.startsWith('video:'));
 }
 
 export const videoOf = (rel: string) => VIDEO.exec(rel)?.[1] ?? null;
-export const chatOf = (rel: string) => CHAT.exec(rel)?.[1] ?? null;
 
 export function inScope(rel: string, group: SyncGroupId, scope: Scope) {
   if (scope.kind === 'full') return true;
   if (scope.kind === 'group') return group === scope.group;
-  if (scope.kind === 'chats') return chatOf(rel) !== null;
-  return videoOf(rel) === scope.slug || chatOf(rel) === scope.slug;
+  return videoOf(rel) === scope.slug;
 }
 
 // Where a walk has to start, relative to the channel's folder: a scope only looks at its own part of the disk.
 export function startsOf(scope: Scope, channel: Channel): string[] {
   if (channel === 'shared') return ['LESSONS.md', 'styles', 'formats'];
   const top = ['ideas.json', 'automations.json', 'fact-audit.json', 'avatar.png', 'avatar.jpg', 'avatar.webp'];
-  if (scope.kind === 'video') return [`videos/${scope.slug}`, `chats/${scope.slug}.json`];
-  if (scope.kind === 'chats') return ['chats'];
-  if (scope.kind === 'full') return [...top, 'config', 'sources', 'account', 'inspiration', 'research', 'automation-memory', 'videos', 'chats'];
+  if (scope.kind === 'video') return [`videos/${scope.slug}`];
+  if (scope.kind === 'full') return [...top, 'config', 'sources', 'account', 'inspiration', 'research', 'automation-memory', 'videos'];
   const of: Record<SyncGroupId, string[]> = {
-    videos: ['videos', 'chats'],
+    videos: ['videos'],
     ideas: ['ideas.json'],
     settings: ['config', 'avatar.png', 'avatar.jpg', 'avatar.webp'],
     sources: ['sources'],

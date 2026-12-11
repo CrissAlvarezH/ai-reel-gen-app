@@ -1,25 +1,25 @@
 // The sync queue: what decides when server/sync.ts runs. Jobs are per project (.reel-studio/sync-queue.json), and one
-// runs at a time across all of them. The sources are the button and the changes that matter happening on disk; only the
-// motor (server/motor.ts) adds a periodic check of the account (startPull), and nothing runs on opening a project. Everything takes the project explicitly, because a
+// runs at a time across all of them. The only sources are the button and the changes that matter happening on disk;
+// there is no periodic check and nothing runs on opening a project. Everything takes the project explicitly, because a
 // job has to end in the project it started in whatever he opens meanwhile.
 import {createHash, randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import * as cloud from './cloud.ts';
-import {GROUPS, chatOf, classify, covers, groupOf, isGroup, parseScope, scopeKey, videoOf, type Channel, type Scope} from './sync-rules.ts';
+import {GROUPS, classify, covers, isGroup, parseScope, scopeKey, type Channel, type Scope} from './sync-rules.ts';
 import {download, docOnDisk, land, loadState, netCause, peekState, review, runCycle, saveState, target, type Context, type CycleResult, type Failure} from './sync.ts';
 import {readJson, writeJson} from './platform.ts';
 import {watchTree, type TreeWatcher} from './tree-watch.ts';
 import {httpError} from './reels.ts';
-import {CENTRAL, ROOT, finishProject, isProjectId, lessonsSeed, listProjects, placeProject, projectDir, seedPaths, userRoot} from './workspace.ts';
+import {ROOT, finishProject, isProjectId, lessonsSeed, listProjects, projectDir, seedPaths} from './workspace.ts';
 import type {ServerEvent, SyncActivity, SyncCause, SyncClone, SyncConflict, SyncDetail, SyncFailures, SyncGroupId, SyncJob, SyncJobStats, SyncOverview, SyncPreview, SyncProjectStatus, SyncQueue} from '../shared/types.ts';
 
 const HISTORY = 20;
 const KEPT_WARNINGS = 50; // the rest is in the failures' groups: a job with thousands of lines would weigh on every read
 const FAILURE_GROUPS = 10;
 const FAILURE_SAMPLE = 5;
-export const timing = {catchUpPoll: 500, groupWait: 30_000, maxWait: 5 * 60_000, renderWait: 3_000, retries: [60_000, 5 * 60_000, 15 * 60_000], statusCache: 15_000};
+export const timing = {groupWait: 30_000, maxWait: 5 * 60_000, renderWait: 3_000, retries: [60_000, 5 * 60_000, 15 * 60_000], statusCache: 15_000};
 
 let send: (e: ServerEvent) => void = () => {};
 let videoBusy: (dir: string, slug: string) => boolean = () => false;
@@ -31,7 +31,11 @@ export function configure(deps: {send?: typeof send; videoBusy?: typeof videoBus
 /* ───── The queue on disk ───── */
 
 const queueFile = (dir: string) => path.join(dir, '.reel-studio', 'sync-queue.json');
-const readQueue = (dir: string): SyncQueue => ({jobs: [], history: [], ...readJson<Partial<SyncQueue>>(queueFile(dir))});
+// A job whose scope this app doesn't know (the conversations' own, from the version that synced them) is dropped.
+const readQueue = (dir: string): SyncQueue => {
+  const q: SyncQueue = {jobs: [], history: [], ...readJson<Partial<SyncQueue>>(queueFile(dir))};
+  return {...q, jobs: q.jobs.filter((j) => parseScope(j.scope))};
+};
 // A project deleted while its job was going on stays deleted.
 const writeQueue = (dir: string, q: SyncQueue) => {
   if (fs.existsSync(dir)) writeJson(queueFile(dir), q, 0);
@@ -254,7 +258,7 @@ async function execute(project: string, dir: string, job: SyncJob, signal: Abort
   const cloudId = link.cloudId!;
   const active = cloud.syncGroups(dir);
   const out: Done = {stats: emptyStats(), warnings: [], paths: [], failed: [], confirm: null};
-  const group = groupOf(scope);
+  const group = scope.kind === 'video' ? 'videos' : scope.kind === 'group' ? scope.group : null;
   if (group && !active.has(group)) return out; // switched off after it was queued
   if (scope.kind === 'full' && job.trigger === 'manual') {
     const st = loadState(dir, 'project', cloudId);
@@ -274,8 +278,8 @@ async function execute(project: string, dir: string, job: SyncJob, signal: Abort
   };
   if (scope.kind !== 'group' || scope.group !== 'styles') await channel({...base, dir, channel: 'project', cloudId});
   if (out.confirm === null && active.has('styles') && (scope.kind === 'full' || (scope.kind === 'group' && scope.group === 'styles'))) {
-    const {project: shared} = await cloud.syncApi.shared(cloudId);
-    await channel({...base, dir: userRoot(project), channel: 'shared', cloudId: shared.id, builtin: sharedSeeds(), seedSha: lessonsSha()});
+    const {project: shared} = await cloud.syncApi.shared();
+    await channel({...base, dir: ROOT, channel: 'shared', cloudId: shared.id, builtin: sharedSeeds(), seedSha: lessonsSha()});
     if (out.confirm === null) {
       const st = loadState(dir, 'project', cloudId);
       saveState(dir, 'project', {...st, groupsAt: {...st.groupsAt, styles: Date.now()}});
@@ -367,11 +371,6 @@ function onDisk(project: string, dir: string, nameIn: string | null) {
   const rel = nameIn.split(path.sep).join('/').normalize('NFC');
   const render = RENDER.exec(rel);
   if (render) return later(`render:${project}:${render[1]}:${render[2]}`, timing.renderWait, () => checkRender(project, dir, render[1], render[2]));
-  // A conversation goes up a few seconds after it changes, like a document (during a long turn, every few minutes).
-  if (chatOf(rel) !== null) {
-    if (eligible(dir, 'videos')) later(`chats:${project}:`, timing.groupWait, () => enqueue(project, 'chats'), timing.maxWait);
-    return;
-  }
   const c = classify(rel, 'project');
   // A video's working files don't enqueue anything: it syncs when it's finished, not on every save.
   if (!c || c.group === 'videos') return;
@@ -413,105 +412,6 @@ export function startSync() {
   pump();
 }
 
-/* ───── Continuous pull (the motor) ───── */
-
-// The motor (server/motor.ts) has no button to press and nobody watching: what the web or another computer changed
-// has to come down on its own. Every few seconds (startPull) it asks each linked project's account for what moved since its base, and
-// when something there is new for this computer it queues a full job, the only kind that moves the base (sync.ts §7).
-// The same rules as a cycle decide what counts: allowed and switched on here, newer than what's on disk, and not in a
-// video an agent is working on (that one waits for its turn to end, as always).
-export function remoteNews(entries: SyncEntryLike[], files: Record<string, {rev: number}>, active: ReadonlySet<SyncGroupId>, busyVideo: (slug: string) => boolean) {
-  return entries.filter((e) => {
-    const c = classify(e.path, 'project');
-    if (!c || !active.has(c.group)) return false;
-    if ((files[e.path]?.rev ?? -1) >= e.rev) return false;
-    const slug = videoOf(e.path);
-    return !(slug && busyVideo(slug));
-  });
-}
-type SyncEntryLike = {path: string; rev: number};
-
-// One page is enough to know: a big batch of news is a full job either way.
-const PULL_PAGE = 200;
-let pullTimer: NodeJS.Timeout | undefined;
-let pulling = false;
-export async function pullOnce() {
-  if (pulling || !ROOT || !cloud.signedIn()) return;
-  pulling = true;
-  try {
-    for (const {id} of listProjects()) {
-      const dir = projectDir(id);
-      if (!eligible(dir) || readQueue(dir).jobs.length || running?.project === id) continue;
-      const l = cloud.syncLink(dir)!;
-      const state = loadState(dir, 'project', l.cloudId!);
-      const page = await cloud.syncApi.changes(l.cloudId!, state.baseRev, null, PULL_PAGE);
-      // Our own commits from partial jobs come back here too (only a full one moves the base): enough of them and a
-      // full job clears them, so every check doesn't read the same page again.
-      if (remoteNews(page.entries, state.files, cloud.syncGroups(dir), (slug) => videoBusy(dir, slug)).length || page.next) enqueue(id, 'full');
-    }
-  } catch (e) {
-    const err = e as {offline?: boolean; status?: number; oldServer?: boolean};
-    // Offline or signed out is said elsewhere (the account's indicator); anything else is worth a line.
-    if (!err.offline && err.status !== 401 && !err.oldServer) console.warn('[sync] no pude revisar los cambios de la cuenta:', (e as Error).message);
-  } finally {
-    pulling = false;
-  }
-}
-// Until this computer has the account's project at least as it was at rev (what a job from the web was asked on): a
-// full sync if it's behind, waited for up to `wait` ms. false: it didn't catch up in time.
-// there: what the job needs is here already (what came down first), so it needn't wait for the rest of the sync.
-export async function catchUp(project: string, rev: number, wait = 90_000, there: () => boolean = () => false) {
-  const dir = projectDir(project);
-  const cloudId = cloud.syncLink(dir)?.cloudId;
-  if (!cloudId) return false;
-  const ready = () => loadState(dir, 'project', cloudId).baseRev >= rev || there();
-  if (loadState(dir, 'project', cloudId).baseRev >= rev) return true;
-  enqueue(project, 'full', {trigger: 'manual'}); // now: one waiting to retry later doesn't make the job wait
-  for (const end = Date.now() + wait; Date.now() < end; ) {
-    await new Promise((r) => setTimeout(r, timing.catchUpPoll));
-    if (ready()) return true;
-  }
-  return false;
-}
-
-// The motor brings the projects made on the web by itself (the app with its window offers them in "En tu cuenta"). Each
-// one once per workspace: one deleted here doesn't come back. Not one another computer already runs.
-const adoptedFile = () => path.join(ROOT, '.reel-studio', 'adopted.json');
-const adopted = () => new Set(readJson<string[]>(adoptedFile()) ?? []);
-let adopting = false;
-// The central motor doesn't: a project comes to it with its first job (bring).
-export async function adoptWebProjects() {
-  if (CENTRAL || adopting || !ROOT || !cloud.signedIn()) return [];
-  adopting = true;
-  const brought: string[] = [];
-  try {
-    const {remoteOnly, error} = await cloud.projects();
-    if (error) return [];
-    const done = adopted();
-    for (const c of remoteOnly) {
-      const primary = c.sync?.primaryDeviceId ?? null;
-      if (c.origin !== 'web' || done.has(c.id) || (primary && primary !== cloud.deviceId())) continue;
-      // Marked once it's all here: one cut in the middle is tried again on the next round, in the same folder.
-      const root = ROOT;
-      await clone(c.id, {claim: true, onDone: () => ROOT === root && writeJson(adoptedFile(), [...adopted(), c.id])});
-      brought.push(c.id);
-    }
-  } catch (e) {
-    const err = e as {offline?: boolean; status?: number; oldServer?: boolean};
-    if (!err.offline && err.status !== 401 && !err.oldServer) console.warn('[sync] no pude traer los proyectos creados en la web:', (e as Error).message);
-  } finally {
-    adopting = false;
-  }
-  return brought;
-}
-
-export function startPull(everyMs: number) {
-  clearInterval(pullTimer);
-  void pullOnce();
-  pullTimer = setInterval(() => void pullOnce(), everyMs);
-  pullTimer.unref();
-}
-
 // Another workspace: nothing of the old one goes on.
 export function resetSync() {
   running?.ctl.abort();
@@ -523,7 +423,6 @@ export function resetSync() {
 }
 
 export function stopSync() {
-  clearInterval(pullTimer);
   stopWatching();
   clearTimeout(timer);
   running?.ctl.abort();
@@ -567,7 +466,7 @@ async function statusOf(id: string): Promise<SyncProjectStatus> {
 }
 
 function partialClones(): SyncClone[] {
-  if (!ROOT || CENTRAL) return [...clones.values()];
+  if (!ROOT) return [...clones.values()];
   const out = new Map(clones);
   let names: string[] = [];
   try {
@@ -632,13 +531,8 @@ export async function preview(project: string): Promise<SyncPreview> {
   };
   const l = cloud.syncLink(dir);
   await add({dir, channel: 'project', cloudId: l?.cloudId ?? '', scope: {kind: 'full'}, active}, l?.cloudId ? loadState(dir, 'project', l.cloudId) : peekState(dir, 'project'));
-  if (active.has('styles') && ROOT) await add({dir: userRoot(project), channel: 'shared', cloudId: '', scope: {kind: 'full'}, active, builtin: sharedSeeds(), seedSha: lessonsSha()}, peekState(userRoot(project), 'shared'));
+  if (active.has('styles') && ROOT) await add({dir: ROOT, channel: 'shared', cloudId: '', scope: {kind: 'full'}, active, builtin: sharedSeeds(), seedSha: lessonsSha()}, peekState(ROOT, 'shared'));
   return out;
-}
-
-// Nothing of its sync going on or waiting: what it has here is all in the account.
-export function idle(project: string) {
-  return running?.project !== project && !readQueue(projectDir(project)).jobs.length && ![...pending.keys()].some((k) => k.includes(`:${project}:`));
 }
 
 export function queueOf(project: string) {
@@ -660,7 +554,7 @@ export function runNow(project: string, body: {scope?: unknown; confirmDeletes?:
   const scope: Scope | null = parseScope(body?.scope);
   if (!scope) throw httpError(400, 'alcance no válido');
   const active = cloud.syncGroups(dir);
-  const group = groupOf(scope);
+  const group = scope.kind === 'video' ? 'videos' : scope.kind === 'group' ? scope.group : null;
   if (group && !active.has(group)) throw httpError(409, 'ese grupo está apagado');
   if (!active.size) throw httpError(409, 'activa al menos un grupo');
   if (scope.kind !== 'full' && !loadState(dir, 'project', cloudId).firstFullAt) throw httpError(409, 'primero haz una sincronización completa');
@@ -707,7 +601,7 @@ export function setGroups(project: string, groupsIn: unknown) {
     q.jobs = q.jobs.filter((j) => {
       if (!waitingJob(j)) return true;
       const s = parseScope(j.scope);
-      const g = s ? groupOf(s) : null;
+      const g = s?.kind === 'video' ? 'videos' : s?.kind === 'group' ? s.group : null;
       return !g || groups[g] !== false;
     });
   });
@@ -742,13 +636,13 @@ function normalise(c: Record<string, unknown>, channel: Channel): SyncConflict &
   };
 }
 
-const sharedOf = async (cloudId: string) => (await cloud.syncApi.shared(cloudId)).project.id;
+const sharedOf = async () => (await cloud.syncApi.shared()).project.id;
 
 async function openConflicts(project: string) {
   const {dir, cloudId} = linkedDir(project);
   const own = (await cloud.syncApi.conflicts(cloudId)).conflicts.map((c) => normalise(c, 'project'));
   if (!cloud.syncGroups(dir).has('styles')) return own;
-  const shared = await sharedOf(cloudId).then((id) => cloud.syncApi.conflicts(id)).catch(() => ({conflicts: []}));
+  const shared = await sharedOf().then((id) => cloud.syncApi.conflicts(id)).catch(() => ({conflicts: []}));
   return [...own, ...shared.conflicts.map((c) => normalise(c, 'shared'))];
 }
 
@@ -762,7 +656,7 @@ async function conflictCtx(project: string, id: string, channelIn: unknown) {
   const ctx: Context =
     channel === 'project'
       ? {dir, channel, cloudId, scope: {kind: 'full'}, active: new Set(GROUPS)}
-      : {dir: userRoot(project), channel, cloudId: await sharedOf(cloudId), scope: {kind: 'full'}, active: new Set(GROUPS), builtin: sharedSeeds()};
+      : {dir: ROOT, channel, cloudId: await sharedOf(), scope: {kind: 'full'}, active: new Set(GROUPS), builtin: sharedSeeds()};
   return {c, ctx, dir};
 }
 
@@ -828,13 +722,8 @@ function folderFor(cloudId: string, slug: string) {
 }
 
 export const partial = (cloudId: string) => clones.get(cloudId) ?? null;
-// How each clone under way ends: null when it's all here, else why not.
-const cloneEnds = new Map<string, Promise<string | null>>();
 
-// claim: this computer takes the project's automations if nobody has them yet (the motor bringing one made on the web).
-// onDone: once it's all here. ownerId: whose it is, for the central motor, which keeps it in that user's folder under
-// the account's id (users/<ownerId>/projects/<cloudId>/).
-export async function clone(cloudIdIn: unknown, {claim = false, onDone, ownerId}: {claim?: boolean; onDone?: () => void; ownerId?: number} = {}) {
+export async function clone(cloudIdIn: unknown) {
   if (!cloud.validCloudId(cloudIdIn)) throw httpError(400, 'ese proyecto de tu cuenta no es válido');
   const cloudId = cloudIdIn;
   if (!ROOT) throw httpError(409, 'aún no hay carpeta de trabajo');
@@ -842,43 +731,25 @@ export async function clone(cloudIdIn: unknown, {claim = false, onDone, ownerId}
   const going = clones.get(cloudId);
   if (going?.running) return going;
   if (listProjects().some((p) => cloud.linkOf(projectDir(p.id))?.cloudId === cloudId)) throw httpError(409, 'ese proyecto ya está en este equipo');
-  if (CENTRAL && !ownerId) throw httpError(400, 'falta de quién es el proyecto');
   const remote = await cloud.remoteProject(cloudId);
-  const folder = CENTRAL ? cloudId : folderFor(cloudId, remote.slug);
-  const dir = CENTRAL ? placeProject(folder, ownerId!) : path.join(ROOT, 'projects', folder);
-  await cloud.beginClone(dir, cloudId, ownerId);
+  const folder = folderFor(cloudId, remote.slug);
+  const dir = path.join(ROOT, 'projects', folder);
+  await cloud.beginClone(dir, cloudId);
   const entry: SyncClone = {cloudId, folder, running: true, done: 0, total: 0, error: null};
   clones.set(cloudId, entry);
-  const root = CENTRAL ? userRoot(folder) : ROOT;
-  const end = bringOver(dir, root, cloudId, folder, remote.name, remote.localCreated ?? Date.now(), entry, claim && !CENTRAL)
-    .then(() => (onDone?.(), null))
+  const root = ROOT;
+  void bringOver(dir, root, cloudId, folder, remote.name, remote.localCreated ?? Date.now(), entry)
     .catch((e) => {
       entry.error = (e as Error).message;
       emit(folder, 'error');
-      return entry.error;
     })
     .finally(() => {
       entry.running = false;
-      cloneEnds.delete(cloudId);
     });
-  cloneEnds.set(cloudId, end);
   return entry;
 }
 
-// The central motor brings a project the first time a job of it comes (the cloud's docs/motor-central.md §3): the
-// whole of it, before the job runs. Its local id, or the error that kept it from coming.
-export async function bring(cloudId: string, ownerId: number) {
-  const here = () => listProjects().find((p) => cloud.linkOf(projectDir(p.id))?.cloudId === cloudId)?.id ?? null;
-  const had = here();
-  if (had) return had;
-  if (!cloneEnds.has(cloudId)) await clone(cloudId, {ownerId});
-  const error = await cloneEnds.get(cloudId);
-  const id = here();
-  if (!id) throw httpError(502, `no pude traer el proyecto de la cuenta${error ? `: ${error}` : ''}`);
-  return id;
-}
-
-async function bringOver(dir: string, root: string, cloudId: string, folder: string, name: string, created: number, entry: SyncClone, claim: boolean) {
+async function bringOver(dir: string, root: string, cloudId: string, folder: string, name: string, created: number, entry: SyncClone) {
   const active = new Set(GROUPS);
   const st = loadState(dir, 'project', cloudId);
   saveState(dir, 'project', {...st, firstFullAt: st.firstFullAt ?? Date.now()});
@@ -893,12 +764,12 @@ async function bringOver(dir: string, root: string, cloudId: string, folder: str
     if (f) throw httpError(502, f.reason);
   };
   whole(await runCycle({dir, channel: 'project', cloudId, scope: {kind: 'full'}, active, onProgress}));
-  const {project: shared} = await cloud.syncApi.shared(cloudId);
+  const {project: shared} = await cloud.syncApi.shared();
   whole(await runCycle({dir: root, channel: 'shared', cloudId: shared.id, scope: {kind: 'full'}, active, builtin: sharedSeeds(), seedSha: lessonsSha(), onProgress}));
   // Only now does the app see it: complete, or not at all.
   finishProject(folder, name, created);
   // After project.json: without it the link won't save which computer runs the automations, and this one would run them too.
-  await refreshRemote(dir, cloudId, claim).catch(() => {});
+  await refreshRemote(dir, cloudId, false).catch(() => {});
   clones.delete(cloudId);
   send({type: 'projects'});
   cloud.announceProjects();

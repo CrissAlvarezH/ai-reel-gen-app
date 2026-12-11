@@ -25,9 +25,5 @@
   "include": [
     "src",
     "shared"
-  ],
-  // The documents' rules run on servers only (the app's and the account's): tsconfig.server.json checks them.
-  "exclude": [
-    "shared/docs"
   ]
 }

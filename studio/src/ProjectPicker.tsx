@@ -126,11 +126,7 @@ export function ProjectPicker({compact = false}: {compact?: boolean}) {
               <ProjectAvatar project={p} className="size-5 text-[10px]" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{p.name}</span>
-                {p.shared ? (
-                  <span className="truncate text-[10px] text-muted-foreground">De {p.shared.owner} · solo ver</span>
-                ) : (
-                  statusOf(p.id) && <span className="truncate text-[10px] text-muted-foreground">{syncLabel(statusOf(p.id)!)}</span>
-                )}
+                {statusOf(p.id) && <span className="truncate text-[10px] text-muted-foreground">{syncLabel(statusOf(p.id)!)}</span>}
               </span>
               <span className="text-xs text-muted-foreground tabular-nums">{p.videos}</span>
               <Check className={cn('size-4', !p.current && 'invisible')} />

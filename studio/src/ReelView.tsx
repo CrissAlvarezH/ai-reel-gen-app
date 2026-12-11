@@ -14,7 +14,7 @@ import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
 import {cn} from '@/lib/utils';
 import DetailSkeleton from '@/components/common/DetailSkeleton';
-import {ON_WEB, api, chatApi, downloadHref, fmtAgo, fmtSize, fmtTime, useLive, voiceApi, type Act, type Comment, type ReelDetail, type Voice, type Word} from './api';
+import {api, chatApi, fmtAgo, fmtSize, fmtTime, useLive, voiceApi, type Act, type Comment, type ReelDetail, type Voice, type Word} from './api';
 import {VoiceDialog} from './ProfileVoice';
 import {AudienceFit} from './AudienceFit';
 import {HookStrength} from './HookStrength';
@@ -148,12 +148,9 @@ function ReelFormat({reel, onChanged}: {reel: ReelDetail; onChanged: () => void}
             <span className="flex-1 text-sm">
               {voice ? 'Tu voz' : 'Grabación'} <span className="text-muted-foreground">· {reel.footage.length ? `${reel.footage.length} ${reel.footage.length === 1 ? unit : `${unit}s`}, en el orden en que van` : `todavía no hay ${unit}s`}</span>
             </span>
-            {/* His recording stays on his computer: on the web it's only listed. */}
-            {!ON_WEB && (
-              <Button variant="outline" size="sm" onClick={() => input.current?.click()} disabled={uploads.length > 0}>
-                {uploads.length ? <Loader2 className="animate-spin" /> : <Plus />} Agregar {unit}
-              </Button>
-            )}
+            <Button variant="outline" size="sm" onClick={() => input.current?.click()} disabled={uploads.length > 0}>
+              {uploads.length ? <Loader2 className="animate-spin" /> : <Plus />} Agregar {unit}
+            </Button>
             <input
               ref={input}
               type="file"
@@ -170,18 +167,16 @@ function ReelFormat({reel, onChanged}: {reel: ReelDetail; onChanged: () => void}
             <ul className="flex flex-col gap-1">
               {reel.footage.map((c) => (
                 <li key={c.name} className="group flex items-center gap-2 text-sm">
-                  <button onClick={() => !ON_WEB && setPlaying(c.url)} className={cn('flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left', !ON_WEB && 'hover:bg-muted')} title={ON_WEB ? `El ${unit} está en tu equipo` : `Ver el ${unit}`}>
+                  <button onClick={() => setPlaying(c.url)} className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left hover:bg-muted" title={`Ver el ${unit}`}>
                     {AUDIO.test(c.name) ? <Mic className="size-3.5 flex-none text-muted-foreground" /> : <Film className="size-3.5 flex-none text-muted-foreground" />}
                     <span className="truncate">{c.name}</span>
                     <span className="ml-auto flex-none text-xs text-muted-foreground tabular-nums">
                       {fmtSize(c.size)} · {fmtAgo(c.mtime)}
                     </span>
                   </button>
-                  {!ON_WEB && (
-                    <button onClick={() => remove(c.name)} title={`Quitar el ${unit}`} className="rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-muted hover:text-foreground">
-                      <Trash2 className="size-3.5" />
-                    </button>
-                  )}
+                  <button onClick={() => remove(c.name)} title={`Quitar el ${unit}`} className="rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-muted hover:text-foreground">
+                    <Trash2 className="size-3.5" />
+                  </button>
                 </li>
               ))}
               {uploads.map((u) => (
@@ -463,17 +458,9 @@ function Player({reel, comments, onComment, seekRef}: PlayerProps) {
               ))}
             </SelectContent>
           </Select>
-          {ON_WEB && current ? (
-            <Button asChild variant="outline" size="icon" className="shrink-0">
-              <a href={downloadHref(current.url)} download aria-label="Descargar esta versión" title="Descargar esta versión">
-                <Download />
-              </a>
-            </Button>
-          ) : (
-            <Button variant="outline" size="icon" className="shrink-0" disabled={!current || revealBusy || ON_WEB} onClick={revealSelected} aria-label="Descargar video: mostrar versión seleccionada en su carpeta" title={current ? 'Mostrar esta versión en su carpeta' : 'Renderiza el video para abrir su archivo'}>
-              {revealBusy ? <Loader2 className="animate-spin" /> : <Download />}
-            </Button>
-          )}
+          <Button variant="outline" size="icon" className="shrink-0" disabled={!current || revealBusy} onClick={revealSelected} aria-label="Descargar video: mostrar versión seleccionada en su carpeta" title={current ? 'Mostrar esta versión en su carpeta' : 'Renderiza el video para abrir su archivo'}>
+            {revealBusy ? <Loader2 className="animate-spin" /> : <Download />}
+          </Button>
           <SocialPreview reel={reel} src={videoSrc} live={live} version={live ? 'En vivo · código actual' : current?.name ?? 'Video'} initialTime={t} onOpen={() => { video.current?.pause(); preview.current?.pause(); }} />
           <PublishButton slug={reel.slug} version={current?.name ?? null} data={pubs.data} posted={reel.instagram} onDone={pubs.load} />
           </div>
@@ -492,7 +479,7 @@ function Player({reel, comments, onComment, seekRef}: PlayerProps) {
           )}
         </div>
         <PublicationList slug={reel.slug} data={pubs.data} onChange={pubs.load} />
-        {sel && !draft && !ON_WEB && (
+        {sel && !draft && (
           <Button variant="secondary" onClick={startComment}>
             <MessageSquarePlus /> Comentar aquí · {fmtTime(t)}
           </Button>
@@ -923,17 +910,9 @@ function ThumbnailTab({reel, onZoom}: {reel: ReelDetail; onZoom: (u: string) => 
             <span>
               <span className="font-mono">out/miniatura.png</span> · {fmtAgo(t.mtime)}
             </span>
-            {ON_WEB ? (
-              <Button asChild variant="secondary" size="sm">
-                <a href={downloadHref(t.url)} download>
-                  <Download /> Descargar
-                </a>
-              </Button>
-            ) : (
-              <Button variant="secondary" size="sm" disabled={busy} onClick={revealThumb} title="Mostrar la miniatura en su carpeta">
-                {busy ? <Loader2 className="animate-spin" /> : <Download />} Descargar
-              </Button>
-            )}
+            <Button variant="secondary" size="sm" disabled={busy} onClick={revealThumb} title="Mostrar la miniatura en su carpeta">
+              {busy ? <Loader2 className="animate-spin" /> : <Download />} Descargar
+            </Button>
           </div>
           {err && <p role="alert" className="text-xs text-destructive">{err}</p>}
         </div>

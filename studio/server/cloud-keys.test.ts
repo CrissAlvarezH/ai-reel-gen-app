@@ -213,16 +213,3 @@ test('only this computer may ask', () => {
   assert.equal(cloud.isLoopback({...ok, origin: 'https://evil.example'}), false); // a page in this computer's browser
   assert.equal(cloud.isLoopback({...ok, origin: 'null'}), false);
 });
-
-test('the motor follows the account: missing or different keys come down, one only here stays', async () => {
-  assert.deepEqual((await cloud.followAccountKeys()).sort(), ['APIFY_TOKEN', 'OPENAI_API_KEY']);
-  const env = fs.readFileSync(ENV, 'utf8');
-  assert.match(env, new RegExp(`APIFY_TOKEN=${CLOUD_ONLY}`));
-  assert.match(env, new RegExp(`OPENAI_API_KEY=${THEIRS}`));
-  assert.match(env, new RegExp(`PEXELS_API_KEY=${LOCAL_ONLY}`));
-  assert.match(env, /OTRA_COSA=se-queda/);
-  assert.deepEqual(await cloud.followAccountKeys(), [], 'nothing left to bring');
-  // One the account can't read isn't asked for.
-  store.set('PIXABAY_API_KEY', row(null));
-  assert.deepEqual(await cloud.followAccountKeys(), []);
-});
